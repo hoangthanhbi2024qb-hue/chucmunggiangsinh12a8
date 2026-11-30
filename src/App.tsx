@@ -14,14 +14,60 @@ import { StartScreen } from './components/StartScreen';
 import {
   clearLocalPhotosDb,
   compressFileToPresetEntry,
+  loadImageElement,
   loadLocalPhotosFromDb,
   presetEntryToUploadedPhoto,
   saveLocalPhotosToDb,
 } from './data/photoStorage';
 import { BAKED_PRESET_PHOTOS, PresetPhotoEntry } from './data/presetPhotos';
-import { UploadedPhoto } from './data/wishes';
+import { POLAROID_CAPTIONS, UploadedPhoto } from './data/wishes';
+
+// ============================================================================
+// DANH SÁCH ĐƯỜNG DẪN ẢNH CỐ ĐỊNH TRONG THƯ MỤC `public/images/`
+// Đặt các file ảnh vào thư mục `public/images/` của repo rồi thêm/xóa đường dẫn bên dưới.
+// Khi deploy lên Vercel, toàn bộ ảnh hợp lệ sẽ hiển thị vĩnh viễn cho mọi người xem link.
+// ============================================================================
+export const FIXED_PHOTO_URLS: string[] = [
+  '/images/1.jpg',
+  '/images/2.jpg',
+  '/images/3.jpg',
+  '/images/4.jpg',
+  '/images/5.jpg',
+  '/images/6.jpg',
+  '/images/7.jpg',
+  '/images/8.jpg',
+  '/images/9.jpg',
+  '/images/10.jpg',
+  '/images/photo1.jpg',
+  '/images/photo2.jpg',
+  '/images/photo3.jpg',
+];
 
 const SHOW_DURATION = 60;
+
+async function loadFixedUrlPhoto(
+  url: string,
+  index: number
+): Promise<UploadedPhoto | null> {
+  const normalizedUrl = url.startsWith('/') ? url : `/${url}`;
+  try {
+    const img = await loadImageElement(normalizedUrl);
+    if (!img.naturalWidth || !img.naturalHeight) return null;
+    const fileName = normalizedUrl.split('/').pop() || `photo-${index + 1}`;
+    return {
+      id: `fixed-${index}-${normalizedUrl}`,
+      name: fileName,
+      caption: POLAROID_CAPTIONS[index % POLAROID_CAPTIONS.length],
+      thumbUrl: normalizedUrl,
+      dataUrl: normalizedUrl,
+      renderSource: img,
+      sourceType: 'preset',
+    };
+  } catch {
+    // Bỏ qua nhẹ nhàng nếu ảnh không tồn tại hoặc lỗi tải, không làm gián đoạn trình chiếu
+    return null;
+  }
+}
 
 export default function App() {
   const [phase, setPhase] = useState<'start' | 'playing'>('start');
@@ -51,7 +97,7 @@ export default function App() {
 
   const isFinished = elapsed >= SHOW_DURATION;
 
-  // Initialize audio + gentle autoplay / first-gesture unlock, and load preset + IndexedDB photos
+  // Khởi tạo nhạc nền Giáng Sinh & tải toàn bộ ảnh cố định (FIXED_PHOTO_URLS) + preset + ảnh tạm
   useEffect(() => {
     const musicBox = new ChristmasMusicBox();
     musicBoxRef.current = musicBox;
@@ -83,10 +129,18 @@ export default function App() {
       }
     });
 
-    // Load baked preset + /preset-photos.json + locally saved IndexedDB photos
     let cancelled = false;
-    const loadAllSavedPhotos = async () => {
+    const loadAllPhotos = async () => {
       try {
+        // 1. Tải danh sách ảnh cố định trong public/images/ (FIXED_PHOTO_URLS)
+        const fixedResults = await Promise.all(
+          FIXED_PHOTO_URLS.map((url, idx) => loadFixedUrlPhoto(url, idx))
+        );
+        const fixedPhotos = fixedResults.filter(
+          (item): item is UploadedPhoto => item !== null
+        );
+
+        // 2. Hỗ trợ thêm preset JSON/TS nếu có
         let jsonEntries: PresetPhotoEntry[] = [];
         try {
           const res = await fetch('/preset-photos.json', { cache: 'no-store' });
@@ -104,13 +158,13 @@ export default function App() {
             }
           }
         } catch {
-          // No external preset JSON present
+          // Không có preset-photos.json thì bỏ qua
         }
 
         const localEntries = await loadLocalPhotosFromDb();
 
-        const seenIds = new Set<string>();
-        const combined: Array<{
+        const seenIds = new Set<string>(fixedPhotos.map((p) => p.id));
+        const extraCombined: Array<{
           entry: PresetPhotoEntry;
           sourceType: 'preset' | 'local';
         }> = [];
@@ -118,32 +172,33 @@ export default function App() {
         for (const entry of [...BAKED_PRESET_PHOTOS, ...jsonEntries]) {
           if (!seenIds.has(entry.id)) {
             seenIds.add(entry.id);
-            combined.push({ entry, sourceType: 'preset' });
+            extraCombined.push({ entry, sourceType: 'preset' });
           }
         }
         for (const entry of localEntries) {
           if (!seenIds.has(entry.id)) {
             seenIds.add(entry.id);
-            combined.push({ entry, sourceType: 'local' });
+            extraCombined.push({ entry, sourceType: 'local' });
           }
         }
 
-        const loaded: UploadedPhoto[] = [];
+        const extraPhotos: UploadedPhoto[] = [];
         const chunkSize = 8;
-        for (let i = 0; i < combined.length; i += chunkSize) {
-          const batch = combined.slice(i, i + chunkSize);
+        for (let i = 0; i < extraCombined.length; i += chunkSize) {
+          const batch = extraCombined.slice(i, i + chunkSize);
           const decoded = await Promise.all(
             batch.map(({ entry, sourceType }) =>
               presetEntryToUploadedPhoto(entry, sourceType)
             )
           );
           for (const photo of decoded) {
-            if (photo) loaded.push(photo);
+            if (photo) extraPhotos.push(photo);
           }
         }
 
-        if (!cancelled && loaded.length > 0) {
-          setPhotos(loaded);
+        const allLoaded = [...fixedPhotos, ...extraPhotos];
+        if (!cancelled && allLoaded.length > 0) {
+          setPhotos(allLoaded);
         }
       } finally {
         if (!cancelled) {
@@ -152,7 +207,7 @@ export default function App() {
       }
     };
 
-    void loadAllSavedPhotos();
+    void loadAllPhotos();
 
     return () => {
       cancelled = true;
@@ -170,7 +225,7 @@ export default function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  // 60-second timeline loop
+  // Vòng lặp timeline 60 giây
   useEffect(() => {
     if (phase !== 'playing' || isPaused || elapsed >= SHOW_DURATION) {
       return;
@@ -206,7 +261,7 @@ export default function App() {
     }
   }, []);
 
-  // Keyboard Space to silently pause/resume during show
+  // Phím Space để tạm dừng / tiếp tục âm thầm
   useEffect(() => {
     if (phase !== 'playing') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -221,7 +276,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phase, handleTogglePauseSilent]);
 
-  // Silent tap/click anywhere on screen to pause/resume
+  // Chạm / click bất kỳ đâu trên màn hình để tạm dừng / tiếp tục
   const handleStageClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (phase !== 'playing') return;
@@ -232,7 +287,7 @@ export default function App() {
     [phase, handleTogglePauseSilent]
   );
 
-  // Compress (900px, JPEG 0.72), append, and persist locally in IndexedDB
+  // Tải thêm ảnh tạm từ máy để xem thử
   const handleAddPhotos = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
@@ -363,7 +418,7 @@ export default function App() {
       onClick={handleStageClick}
       className="relative h-dvh w-full overflow-hidden select-none"
     >
-      {/* Clean Full-Screen Winter Canvas */}
+      {/* Nền trời đêm mùa đông, tuyết rơi, đèn nhấp nháy & các làn lời chúc/ảnh */}
       <ChristmasCanvas
         phase={phase}
         elapsed={elapsed}
@@ -372,7 +427,7 @@ export default function App() {
         replayKey={replayKey}
       />
 
-      {/* Minimal Top Header & Top-Corner Audio Toggle */}
+      {/* Tiêu đề & nút bật/tắt âm thanh ở góc trên */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-10 sm:px-8 sm:pt-11">
         <div className="min-w-0">
           {phase === 'playing' && (
@@ -420,7 +475,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Start Screen */}
+      {/* Màn hình bắt đầu */}
       {phase === 'start' && (
         <StartScreen
           photos={photos}
@@ -436,18 +491,18 @@ export default function App() {
         />
       )}
 
-      {/* Export Preset Modal */}
+      {/* Hộp thoại xuất preset */}
       {showExportModal && (
         <PresetExportModal
-          photos={photos}
+          photos={photos.filter((p) => p.sourceType === 'local')}
           onClose={() => setShowExportModal(false)}
         />
       )}
 
-      {/* Finale Greeting Card (55s - 60s) */}
+      {/* Màn kết Giáng Sinh (55s - 60s) */}
       {phase === 'playing' && <FinaleOverlay elapsed={elapsed} />}
 
-      {/* Tiny, barely noticeable Replay button at the very end when 60s finishes */}
+      {/* Nút xem lại nhỏ ở góc dưới bên phải khi kết thúc 60s */}
       {phase === 'playing' && isFinished && (
         <button
           type="button"

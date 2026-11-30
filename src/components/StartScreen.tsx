@@ -134,20 +134,19 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                   Đã sẵn sàng {photos.length} ảnh 12A8 ❄️
                 </span>
 
-                <span aria-hidden="true" className="text-slate-400">
-                  ·
-                </span>
-                <button
-                  type="button"
-                  onClick={onOpenExportModal}
-                  className="font-ui inline-flex cursor-pointer items-center gap-1 text-[#fde68a] underline-offset-2 transition-colors hover:underline"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Xuất Preset cố định</span>
-                </button>
-
                 {hasLocalPhotos && (
                   <>
+                    <span aria-hidden="true" className="text-slate-400">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenExportModal}
+                      className="font-ui inline-flex cursor-pointer items-center gap-1 text-[#fde68a] underline-offset-2 transition-colors hover:underline"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Xuất Preset cố định</span>
+                    </button>
                     <span aria-hidden="true" className="text-slate-400">
                       ·
                     </span>
@@ -194,7 +193,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </div>
           ) : (
             <p className="font-ui text-xs text-slate-300/75">
-              Có thể chọn 20–50+ ảnh và xuất Preset để cố định ảnh trên link Vercel
+              Đặt ảnh vào <code className="text-[#fde68a]">public/images/</code> hoặc bấm Thêm ảnh để xem thử
             </p>
           )}
         </div>
