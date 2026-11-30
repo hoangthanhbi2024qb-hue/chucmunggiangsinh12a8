@@ -9,23 +9,21 @@ import {
 import { ChristmasMusicBox } from './audio/musicBox';
 import { ChristmasCanvas } from './components/ChristmasCanvas';
 import { FinaleOverlay } from './components/FinaleOverlay';
+import { PinModal } from './components/PinModal';
 import { PresetExportModal } from './components/PresetExportModal';
 import { StartScreen } from './components/StartScreen';
 import {
-  clearLocalPhotosDb,
   compressFileToPresetEntry,
   loadImageElement,
-  loadLocalPhotosFromDb,
   presetEntryToUploadedPhoto,
-  saveLocalPhotosToDb,
 } from './data/photoStorage';
 import { BAKED_PRESET_PHOTOS, PresetPhotoEntry } from './data/presetPhotos';
 import { POLAROID_CAPTIONS, UploadedPhoto } from './data/wishes';
 
 // ============================================================================
-// DANH SÁCH ĐƯỜNG DẪN ẢNH CỐ ĐỊNH TRONG THƯ MỤC `public/images/`
-// Đặt các file ảnh vào thư mục `public/images/` của repo rồi thêm/xóa đường dẫn bên dưới.
-// Khi deploy lên Vercel, toàn bộ ảnh hợp lệ sẽ hiển thị vĩnh viễn cho mọi người xem link.
+// DANH SÁCH ẢNH CỐ ĐỊNH TRONG THƯ MỤC `public/images/`
+// Đặt các file ảnh vào thư mục `public/images/` rồi thêm/sửa đường dẫn ở đây.
+// Các ảnh này và dữ liệu trong `public/preset-photos.json` luôn được giữ nguyên vĩnh viễn.
 // ============================================================================
 export const FIXED_PHOTO_URLS: string[] = [
   '/images/1.jpg',
@@ -43,6 +41,8 @@ export const FIXED_PHOTO_URLS: string[] = [
   '/images/photo3.jpg',
 ];
 
+// Mã bảo vệ 4 số để mở khóa tính năng "Thêm ảnh"
+const UPLOAD_PIN = '2815';
 const SHOW_DURATION = 60;
 
 async function loadFixedUrlPhoto(
@@ -64,7 +64,6 @@ async function loadFixedUrlPhoto(
       sourceType: 'preset',
     };
   } catch {
-    // Bỏ qua nhẹ nhàng nếu ảnh không tồn tại hoặc lỗi tải, không làm gián đoạn trình chiếu
     return null;
   }
 }
@@ -78,10 +77,13 @@ export default function App() {
   const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
   const [isProcessingPhotos, setIsProcessingPhotos] = useState<boolean>(false);
   const [isLoadingPreset, setIsLoadingPreset] = useState<boolean>(true);
+  const [isUploadUnlocked, setIsUploadUnlocked] = useState<boolean>(false);
+  const [showPinModal, setShowPinModal] = useState<boolean>(false);
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
   const [customAudioName, setCustomAudioName] = useState<string | null>(null);
   const [replayKey, setReplayKey] = useState<number>(0);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const musicBoxRef = useRef<ChristmasMusicBox | null>(null);
   const photosRef = useRef<UploadedPhoto[]>([]);
   photosRef.current = photos;
@@ -97,7 +99,7 @@ export default function App() {
 
   const isFinished = elapsed >= SHOW_DURATION;
 
-  // Khởi tạo nhạc nền Giáng Sinh & tải toàn bộ ảnh cố định (FIXED_PHOTO_URLS) + preset + ảnh tạm
+  // Khởi tạo nhạc nền mặc định & tải ảnh cố định (FIXED_PHOTO_URLS + preset-photos.json)
   useEffect(() => {
     const musicBox = new ChristmasMusicBox();
     musicBoxRef.current = musicBox;
@@ -130,9 +132,9 @@ export default function App() {
     });
 
     let cancelled = false;
-    const loadAllPhotos = async () => {
+    const loadPermanentPhotos = async () => {
       try {
-        // 1. Tải danh sách ảnh cố định trong public/images/ (FIXED_PHOTO_URLS)
+        // 1. Tải ảnh từ FIXED_PHOTO_URLS (public/images/)
         const fixedResults = await Promise.all(
           FIXED_PHOTO_URLS.map((url, idx) => loadFixedUrlPhoto(url, idx))
         );
@@ -140,7 +142,7 @@ export default function App() {
           (item): item is UploadedPhoto => item !== null
         );
 
-        // 2. Hỗ trợ thêm preset JSON/TS nếu có
+        // 2. Tải thêm ảnh cố định từ public/preset-photos.json & BAKED_PRESET_PHOTOS
         let jsonEntries: PresetPhotoEntry[] = [];
         try {
           const res = await fetch('/preset-photos.json', { cache: 'no-store' });
@@ -158,47 +160,33 @@ export default function App() {
             }
           }
         } catch {
-          // Không có preset-photos.json thì bỏ qua
+          // Bỏ qua nếu không đọc được JSON
         }
 
-        const localEntries = await loadLocalPhotosFromDb();
-
         const seenIds = new Set<string>(fixedPhotos.map((p) => p.id));
-        const extraCombined: Array<{
-          entry: PresetPhotoEntry;
-          sourceType: 'preset' | 'local';
-        }> = [];
-
+        const presetEntries: PresetPhotoEntry[] = [];
         for (const entry of [...BAKED_PRESET_PHOTOS, ...jsonEntries]) {
           if (!seenIds.has(entry.id)) {
             seenIds.add(entry.id);
-            extraCombined.push({ entry, sourceType: 'preset' });
-          }
-        }
-        for (const entry of localEntries) {
-          if (!seenIds.has(entry.id)) {
-            seenIds.add(entry.id);
-            extraCombined.push({ entry, sourceType: 'local' });
+            presetEntries.push(entry);
           }
         }
 
-        const extraPhotos: UploadedPhoto[] = [];
+        const presetPhotos: UploadedPhoto[] = [];
         const chunkSize = 8;
-        for (let i = 0; i < extraCombined.length; i += chunkSize) {
-          const batch = extraCombined.slice(i, i + chunkSize);
+        for (let i = 0; i < presetEntries.length; i += chunkSize) {
+          const batch = presetEntries.slice(i, i + chunkSize);
           const decoded = await Promise.all(
-            batch.map(({ entry, sourceType }) =>
-              presetEntryToUploadedPhoto(entry, sourceType)
-            )
+            batch.map((entry) => presetEntryToUploadedPhoto(entry, 'preset'))
           );
           for (const photo of decoded) {
-            if (photo) extraPhotos.push(photo);
+            if (photo) presetPhotos.push(photo);
           }
         }
 
-        const allLoaded = [...fixedPhotos, ...extraPhotos];
-        if (!cancelled && allLoaded.length > 0) {
-          setPhotos(allLoaded);
+        const allPermanent = [...fixedPhotos, ...presetPhotos];
+        if (!cancelled && allPermanent.length > 0) {
+          setPhotos(allPermanent);
         }
       } finally {
         if (!cancelled) {
@@ -207,7 +195,7 @@ export default function App() {
       }
     };
 
-    void loadAllPhotos();
+    void loadPermanentPhotos();
 
     return () => {
       cancelled = true;
@@ -261,7 +249,7 @@ export default function App() {
     }
   }, []);
 
-  // Phím Space để tạm dừng / tiếp tục âm thầm
+  // Phím Space tạm dừng / tiếp tục
   useEffect(() => {
     if (phase !== 'playing') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -287,76 +275,72 @@ export default function App() {
     [phase, handleTogglePauseSilent]
   );
 
-  // Tải thêm ảnh tạm từ máy để xem thử
-  const handleAddPhotos = useCallback(async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-
-    const imageFiles = Array.from(files).filter((file) =>
-      file.type.startsWith('image/')
-    );
-    if (imageFiles.length === 0) return;
-
-    setIsProcessingPhotos(true);
-    const baseIndex = photosRef.current.length;
-    const chunkSize = 5;
-    const newPhotos: UploadedPhoto[] = [];
-
-    try {
-      for (let i = 0; i < imageFiles.length; i += chunkSize) {
-        const batch = imageFiles.slice(i, i + chunkSize);
-        const compressed = await Promise.all(
-          batch.map((file, idx) =>
-            compressFileToPresetEntry(file, baseIndex + i + idx)
-          )
-        );
-        const decoded = await Promise.all(
-          compressed.map((entry) =>
-            entry ? presetEntryToUploadedPhoto(entry, 'local') : null
-          )
-        );
-        for (const item of decoded) {
-          if (item) newPhotos.push(item);
-        }
-      }
-
-      if (newPhotos.length > 0) {
-        const nextPhotos = [...photosRef.current, ...newPhotos];
-        setPhotos(nextPhotos);
-
-        const localEntries: PresetPhotoEntry[] = nextPhotos
-          .filter((p) => p.sourceType === 'local')
-          .map((p) => ({
-            id: p.id,
-            name: p.name,
-            caption: p.caption,
-            dataUrl: p.dataUrl,
-          }));
-        void saveLocalPhotosToDb(localEntries);
-      }
-    } finally {
-      setIsProcessingPhotos(false);
+  // Kiểm tra PIN 2815 trước khi cho mở trình chọn ảnh
+  const handleRequestAddPhotos = useCallback(() => {
+    if (isUploadUnlocked) {
+      fileInputRef.current?.click();
+    } else {
+      setShowPinModal(true);
     }
+  }, [isUploadUnlocked]);
+
+  const handleUnlockAndOpenPicker = useCallback(() => {
+    setIsUploadUnlocked(true);
+    setShowPinModal(false);
+    fileInputRef.current?.click();
   }, []);
 
+  // Thêm ảnh trong phiên hiện tại (append vào danh sách, không ghi đè ảnh cố định)
+  const handleAddPhotos = useCallback(
+    async (files: FileList | null) => {
+      if (!isUploadUnlocked || !files || files.length === 0) return;
+
+      const imageFiles = Array.from(files).filter((file) =>
+        file.type.startsWith('image/')
+      );
+      if (imageFiles.length === 0) return;
+
+      setIsProcessingPhotos(true);
+      const baseIndex = photosRef.current.length;
+      const chunkSize = 5;
+      const newPhotos: UploadedPhoto[] = [];
+
+      try {
+        for (let i = 0; i < imageFiles.length; i += chunkSize) {
+          const batch = imageFiles.slice(i, i + chunkSize);
+          const compressed = await Promise.all(
+            batch.map((file, idx) =>
+              compressFileToPresetEntry(file, baseIndex + i + idx)
+            )
+          );
+          const decoded = await Promise.all(
+            compressed.map((entry) =>
+              entry ? presetEntryToUploadedPhoto(entry, 'local') : null
+            )
+          );
+          for (const item of decoded) {
+            if (item) newPhotos.push(item);
+          }
+        }
+
+        if (newPhotos.length > 0) {
+          setPhotos((prev) => [...prev, ...newPhotos]);
+        }
+      } finally {
+        setIsProcessingPhotos(false);
+      }
+    },
+    [isUploadUnlocked]
+  );
+
   const handleRemovePhoto = useCallback((id: string) => {
-    setPhotos((prev) => {
-      const next = prev.filter((p) => p.id !== id);
-      const localEntries: PresetPhotoEntry[] = next
-        .filter((p) => p.sourceType === 'local')
-        .map((p) => ({
-          id: p.id,
-          name: p.name,
-          caption: p.caption,
-          dataUrl: p.dataUrl,
-        }));
-      void saveLocalPhotosToDb(localEntries);
-      return next;
-    });
+    setPhotos((prev) =>
+      prev.filter((p) => p.sourceType === 'preset' || p.id !== id)
+    );
   }, []);
 
   const handleClearLocalPhotos = useCallback(() => {
     setPhotos((prev) => prev.filter((p) => p.sourceType === 'preset'));
-    void clearLocalPhotosDb();
   }, []);
 
   const handleSelectAudioFile = useCallback((file: File | null) => {
@@ -481,13 +465,25 @@ export default function App() {
           photos={photos}
           isProcessingPhotos={isProcessingPhotos}
           isLoadingPreset={isLoadingPreset}
+          isUploadUnlocked={isUploadUnlocked}
           customAudioName={customAudioName}
+          fileInputRef={fileInputRef}
           onAddPhotos={handleAddPhotos}
+          onRequestAddPhotos={handleRequestAddPhotos}
           onRemovePhoto={handleRemovePhoto}
           onClearLocalPhotos={handleClearLocalPhotos}
           onSelectAudioFile={handleSelectAudioFile}
           onOpenExportModal={() => setShowExportModal(true)}
           onStart={handleStart}
+        />
+      )}
+
+      {/* Hộp thoại mã PIN 4 số (2815) để mở khóa Thêm ảnh */}
+      {showPinModal && (
+        <PinModal
+          expectedPin={UPLOAD_PIN}
+          onUnlockAndOpenPicker={handleUnlockAndOpenPicker}
+          onClose={() => setShowPinModal(false)}
         />
       )}
 

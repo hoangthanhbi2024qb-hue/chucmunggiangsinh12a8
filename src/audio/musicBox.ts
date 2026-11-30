@@ -1,6 +1,6 @@
-// Đặt đường dẫn file MP3 vào đây nếu bạn muốn phát nhạc riêng (ví dụ: '/christmas-bgm.mp3' đặt trong thư mục public/).
-// Nếu để trống '', ứng dụng sẽ tự động phát giai điệu Giáng Sinh tích hợp sẵn bằng Web Audio API (hoạt động offline).
-export const AUDIO_URL = '';
+// Đường dẫn file nhạc nền mặc định đặt trong thư mục `public/music/` (ví dụ: `public/music/noel-12a8.mp3`).
+// Nếu file chưa tồn tại hoặc không tải được, ứng dụng tự động dùng giai điệu Web Audio API tích hợp sẵn (hoạt động offline).
+export const DEFAULT_MUSIC_URL = '/music/noel-12a8.mp3';
 
 interface MelodyNote {
   freq: number;
@@ -31,7 +31,7 @@ const NOTE: Record<string, number> = {
   G5: 783.99,
 };
 
-// Built-in festive holiday chimes: Jingle Bells + We Wish You a Merry Christmas + Silent Night
+// Built-in festive holiday chimes: Jingle Bells + We Wish You a Merry Christmas
 const MELODY_SEQUENCE: MelodyNote[] = [
   // Jingle Bells chorus
   { freq: NOTE.E4, beats: 1, bassFreq: NOTE.C3 },
@@ -141,10 +141,12 @@ export class ChristmasMusicBox {
   private nextNoteTime = 0;
   private readonly beatDuration = 0.44;
 
-  // Optional MP3 audio element (AUDIO_URL or user-picked MP3)
+  // MP3 audio support (DEFAULT_MUSIC_URL or user-picked MP3) with automatic Web Audio fallback
   private audioEl: HTMLAudioElement | null = null;
-  private customAudioSrc: string = AUDIO_URL.trim();
+  private activeMp3Url: string = '';
   private customObjectUrl: string | null = null;
+  private defaultUrlChecked = false;
+  private defaultUrlAvailable = false;
 
   private ensureContext(): boolean {
     if (typeof window === 'undefined') return false;
@@ -178,6 +180,27 @@ export class ChristmasMusicBox {
     return true;
   }
 
+  private async checkDefaultMusicAvailable(): Promise<boolean> {
+    if (this.defaultUrlChecked) return this.defaultUrlAvailable;
+    this.defaultUrlChecked = true;
+    const url = DEFAULT_MUSIC_URL.trim();
+    if (!url) {
+      this.defaultUrlAvailable = false;
+      return false;
+    }
+    try {
+      const res = await fetch(url, { method: 'HEAD' });
+      const contentType = res.headers.get('content-type') || '';
+      this.defaultUrlAvailable =
+        res.ok &&
+        (contentType.startsWith('audio/') ||
+          contentType === 'application/octet-stream');
+    } catch {
+      this.defaultUrlAvailable = false;
+    }
+    return this.defaultUrlAvailable;
+  }
+
   public setCustomAudioFile(file: File | null): string | null {
     if (this.customObjectUrl) {
       URL.revokeObjectURL(this.customObjectUrl);
@@ -189,16 +212,19 @@ export class ChristmasMusicBox {
     }
 
     if (!file) {
-      this.customAudioSrc = AUDIO_URL.trim();
+      this.activeMp3Url = '';
+      if (this.isPlaying) {
+        this.start(true);
+      }
       return null;
     }
 
     const url = URL.createObjectURL(file);
     this.customObjectUrl = url;
-    this.customAudioSrc = url;
+    this.activeMp3Url = url;
 
     if (this.isPlaying) {
-      this.start();
+      this.start(true);
     }
     return file.name;
   }
@@ -210,9 +236,10 @@ export class ChristmasMusicBox {
   public async tryAutoplay(): Promise<boolean> {
     if (this.isPlaying) return true;
 
-    if (this.customAudioSrc) {
+    const mp3ToUse = await this.resolveMp3Source();
+    if (mp3ToUse) {
       try {
-        await this.startHtmlAudio(false);
+        await this.startHtmlAudio(mp3ToUse, false);
         this.isPlaying = true;
         return true;
       } catch {
@@ -226,7 +253,7 @@ export class ChristmasMusicBox {
         await this.ctx.resume();
       }
       if ((this.ctx.state as string) === 'running') {
-        this.startWebAudioLoop();
+        this.startWebAudioLoop(true);
         return true;
       }
       return false;
@@ -235,27 +262,36 @@ export class ChristmasMusicBox {
     }
   }
 
-  public start(resetPosition = true): void {
-    if (this.customAudioSrc) {
-      this.stopWebAudioLoop();
-      this.startHtmlAudio(resetPosition).catch(() => {
-        // Fallback to built-in Web Audio chimes if MP3 fails to load/play
-        this.customAudioSrc = '';
-        this.startWebAudioLoop(resetPosition);
-      });
-      this.isPlaying = true;
-      return;
-    }
-
-    this.startWebAudioLoop(resetPosition);
+  private async resolveMp3Source(): Promise<string> {
+    if (this.activeMp3Url) return this.activeMp3Url;
+    const hasDefault = await this.checkDefaultMusicAvailable();
+    return hasDefault ? DEFAULT_MUSIC_URL.trim() : '';
   }
 
-  private async startHtmlAudio(resetPosition: boolean): Promise<void> {
-    if (!this.audioEl || this.audioEl.src !== this.customAudioSrc) {
+  public start(resetPosition = true): void {
+    this.isPlaying = true;
+    void this.resolveMp3Source().then((mp3Url) => {
+      if (!this.isPlaying) return;
+      if (mp3Url) {
+        this.stopScheduler();
+        this.startHtmlAudio(mp3Url, resetPosition).catch(() => {
+          this.startWebAudioLoop(resetPosition);
+        });
+      } else {
+        this.startWebAudioLoop(resetPosition);
+      }
+    });
+  }
+
+  private async startHtmlAudio(
+    srcUrl: string,
+    resetPosition: boolean
+  ): Promise<void> {
+    if (!this.audioEl || this.audioEl.src !== srcUrl) {
       if (this.audioEl) {
         this.audioEl.pause();
       }
-      const el = new Audio(this.customAudioSrc);
+      const el = new Audio(srcUrl);
       el.loop = true;
       el.volume = this.isMuted ? 0 : 0.55;
       el.muted = this.isMuted;
@@ -281,10 +317,6 @@ export class ChristmasMusicBox {
     this.startScheduler();
   }
 
-  private stopWebAudioLoop(): void {
-    this.stopScheduler();
-  }
-
   public pause(): void {
     this.isPlaying = false;
     this.stopScheduler();
@@ -297,9 +329,11 @@ export class ChristmasMusicBox {
   }
 
   public resume(): void {
-    if (this.customAudioSrc && this.audioEl) {
+    if (this.audioEl && (this.activeMp3Url || this.defaultUrlAvailable)) {
       this.isPlaying = true;
-      this.audioEl.play().catch(() => {});
+      this.audioEl.play().catch(() => {
+        this.startWebAudioLoop(false);
+      });
       return;
     }
 

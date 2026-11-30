@@ -1,0 +1,2 @@
+# Đặt file nhạc nền MP3 vào thư mục này (ví dụ: noel-12a8.mp3)
+# Đường dẫn mặc định trong src/audio/musicBox.ts là DEFAULT_MUSIC_URL = '/music/noel-12a8.mp3'
