@@ -1,7 +1,3 @@
-// Đường dẫn file nhạc nền mặc định đặt trong thư mục `public/music/` (ví dụ: `public/music/noel-12a8.mp3`).
-// Nếu file chưa tồn tại hoặc không tải được, ứng dụng tự động dùng giai điệu Web Audio API tích hợp sẵn (hoạt động offline).
-export const DEFAULT_MUSIC_URL = '/music/noel-12a8.mp3';
-
 interface MelodyNote {
   freq: number;
   beats: number;
@@ -31,9 +27,9 @@ const NOTE: Record<string, number> = {
   G5: 783.99,
 };
 
-// Built-in festive holiday chimes: Jingle Bells + We Wish You a Merry Christmas
+// Built-in offline Web Audio API holiday melody (fallback when FIXED_MUSIC_URL is unavailable)
 const MELODY_SEQUENCE: MelodyNote[] = [
-  // Jingle Bells chorus
+  // Jingle Bells
   { freq: NOTE.E4, beats: 1, bassFreq: NOTE.C3 },
   { freq: NOTE.E4, beats: 1 },
   { freq: NOTE.E4, beats: 2 },
@@ -141,13 +137,6 @@ export class ChristmasMusicBox {
   private nextNoteTime = 0;
   private readonly beatDuration = 0.44;
 
-  // MP3 audio support (DEFAULT_MUSIC_URL or user-picked MP3) with automatic Web Audio fallback
-  private audioEl: HTMLAudioElement | null = null;
-  private activeMp3Url: string = '';
-  private customObjectUrl: string | null = null;
-  private defaultUrlChecked = false;
-  private defaultUrlAvailable = false;
-
   private ensureContext(): boolean {
     if (typeof window === 'undefined') return false;
     const AudioCtx =
@@ -180,130 +169,11 @@ export class ChristmasMusicBox {
     return true;
   }
 
-  private async checkDefaultMusicAvailable(): Promise<boolean> {
-    if (this.defaultUrlChecked) return this.defaultUrlAvailable;
-    this.defaultUrlChecked = true;
-    const url = DEFAULT_MUSIC_URL.trim();
-    if (!url) {
-      this.defaultUrlAvailable = false;
-      return false;
-    }
-    try {
-      const res = await fetch(url, { method: 'HEAD' });
-      const contentType = res.headers.get('content-type') || '';
-      this.defaultUrlAvailable =
-        res.ok &&
-        (contentType.startsWith('audio/') ||
-          contentType === 'application/octet-stream');
-    } catch {
-      this.defaultUrlAvailable = false;
-    }
-    return this.defaultUrlAvailable;
-  }
-
-  public setCustomAudioFile(file: File | null): string | null {
-    if (this.customObjectUrl) {
-      URL.revokeObjectURL(this.customObjectUrl);
-      this.customObjectUrl = null;
-    }
-    if (this.audioEl) {
-      this.audioEl.pause();
-      this.audioEl = null;
-    }
-
-    if (!file) {
-      this.activeMp3Url = '';
-      if (this.isPlaying) {
-        this.start(true);
-      }
-      return null;
-    }
-
-    const url = URL.createObjectURL(file);
-    this.customObjectUrl = url;
-    this.activeMp3Url = url;
-
-    if (this.isPlaying) {
-      this.start(true);
-    }
-    return file.name;
-  }
-
   public hasStarted(): boolean {
     return this.isPlaying;
   }
 
-  public async tryAutoplay(): Promise<boolean> {
-    if (this.isPlaying) return true;
-
-    const mp3ToUse = await this.resolveMp3Source();
-    if (mp3ToUse) {
-      try {
-        await this.startHtmlAudio(mp3ToUse, false);
-        this.isPlaying = true;
-        return true;
-      } catch {
-        return false;
-      }
-    }
-
-    if (!this.ensureContext() || !this.ctx) return false;
-    try {
-      if (this.ctx.state === 'suspended') {
-        await this.ctx.resume();
-      }
-      if ((this.ctx.state as string) === 'running') {
-        this.startWebAudioLoop(true);
-        return true;
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  }
-
-  private async resolveMp3Source(): Promise<string> {
-    if (this.activeMp3Url) return this.activeMp3Url;
-    const hasDefault = await this.checkDefaultMusicAvailable();
-    return hasDefault ? DEFAULT_MUSIC_URL.trim() : '';
-  }
-
   public start(resetPosition = true): void {
-    this.isPlaying = true;
-    void this.resolveMp3Source().then((mp3Url) => {
-      if (!this.isPlaying) return;
-      if (mp3Url) {
-        this.stopScheduler();
-        this.startHtmlAudio(mp3Url, resetPosition).catch(() => {
-          this.startWebAudioLoop(resetPosition);
-        });
-      } else {
-        this.startWebAudioLoop(resetPosition);
-      }
-    });
-  }
-
-  private async startHtmlAudio(
-    srcUrl: string,
-    resetPosition: boolean
-  ): Promise<void> {
-    if (!this.audioEl || this.audioEl.src !== srcUrl) {
-      if (this.audioEl) {
-        this.audioEl.pause();
-      }
-      const el = new Audio(srcUrl);
-      el.loop = true;
-      el.volume = this.isMuted ? 0 : 0.55;
-      el.muted = this.isMuted;
-      this.audioEl = el;
-    }
-    if (resetPosition) {
-      this.audioEl.currentTime = 0;
-    }
-    await this.audioEl.play();
-  }
-
-  private startWebAudioLoop(resetPosition = true): void {
     if (!this.ensureContext() || !this.ctx) return;
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -320,23 +190,12 @@ export class ChristmasMusicBox {
   public pause(): void {
     this.isPlaying = false;
     this.stopScheduler();
-    if (this.audioEl) {
-      this.audioEl.pause();
-    }
     if (this.ctx && this.ctx.state === 'running') {
       void this.ctx.suspend();
     }
   }
 
   public resume(): void {
-    if (this.audioEl && (this.activeMp3Url || this.defaultUrlAvailable)) {
-      this.isPlaying = true;
-      this.audioEl.play().catch(() => {
-        this.startWebAudioLoop(false);
-      });
-      return;
-    }
-
     if (!this.ctx) {
       this.start(false);
       return;
@@ -355,18 +214,10 @@ export class ChristmasMusicBox {
     this.isPlaying = false;
     this.stopScheduler();
     this.noteIndex = 0;
-    if (this.audioEl) {
-      this.audioEl.pause();
-      this.audioEl.currentTime = 0;
-    }
   }
 
   public setMuted(muted: boolean): void {
     this.isMuted = muted;
-    if (this.audioEl) {
-      this.audioEl.muted = muted;
-      this.audioEl.volume = muted ? 0 : 0.55;
-    }
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
         muted ? 0 : 0.34,
@@ -378,10 +229,6 @@ export class ChristmasMusicBox {
 
   public dispose(): void {
     this.stop();
-    if (this.customObjectUrl) {
-      URL.revokeObjectURL(this.customObjectUrl);
-      this.customObjectUrl = null;
-    }
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;

@@ -1,2 +1,2 @@
-# Đặt file nhạc nền MP3 vào thư mục này (ví dụ: noel-12a8.mp3)
-# Đường dẫn mặc định trong src/audio/musicBox.ts là DEFAULT_MUSIC_URL = '/music/noel-12a8.mp3'
+# Đặt file nhạc MP3 Giáng Sinh của lớp 12A8 vào thư mục này với tên: giang-sinh-12a8.mp3
+# Đường dẫn mặc định trong src/App.tsx: export const FIXED_MUSIC_URL = '/music/giang-sinh-12a8.mp3';

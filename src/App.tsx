@@ -21,6 +21,14 @@ import { BAKED_PRESET_PHOTOS, PresetPhotoEntry } from './data/presetPhotos';
 import { POLAROID_CAPTIONS, UploadedPhoto } from './data/wishes';
 
 // ============================================================================
+// ĐƯỜNG DẪN NHẠC NỀN CỐ ĐỊNH (`FIXED_MUSIC_URL`)
+// Đặt file nhạc MP3 vào thư mục `public/music/` (vd: `public/music/giang-sinh-12a8.mp3`)
+// hoặc dán trực tiếp URL MP3 HTTPS tại đây để nhạc luôn phát vĩnh viễn khi mở link.
+// Nếu file chưa có hoặc không tải được, web sẽ tự động chuyển sang nhạc chuông Giáng Sinh tích hợp.
+// ============================================================================
+export const FIXED_MUSIC_URL = '/music/giang-sinh-12a8.mp3';
+
+// ============================================================================
 // DANH SÁCH ẢNH CỐ ĐỊNH TRONG THƯ MỤC `public/images/`
 // Đặt các file ảnh vào thư mục `public/images/` rồi thêm/sửa đường dẫn ở đây.
 // Các ảnh này và dữ liệu trong `public/preset-photos.json` luôn được giữ nguyên vĩnh viễn.
@@ -80,11 +88,19 @@ export default function App() {
   const [isUploadUnlocked, setIsUploadUnlocked] = useState<boolean>(false);
   const [showPinModal, setShowPinModal] = useState<boolean>(false);
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
   const [customAudioName, setCustomAudioName] = useState<string | null>(null);
   const [replayKey, setReplayKey] = useState<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const musicBoxRef = useRef<ChristmasMusicBox | null>(null);
+  const useWebAudioFallbackRef = useRef<boolean>(false);
+  const userInteractedRef = useRef<boolean>(false);
+  const customAudioUrlRef = useRef<string | null>(null);
+  customAudioUrlRef.current = customAudioUrl;
+  const hasMountedAudioRef = useRef<boolean>(false);
+
   const photosRef = useRef<UploadedPhoto[]>([]);
   photosRef.current = photos;
 
@@ -99,37 +115,106 @@ export default function App() {
 
   const isFinished = elapsed >= SHOW_DURATION;
 
-  // Khởi tạo nhạc nền mặc định & tải ảnh cố định (FIXED_PHOTO_URLS + preset-photos.json)
+  const activateWebAudioFallback = useCallback((shouldStartNow: boolean) => {
+    useWebAudioFallbackRef.current = true;
+    const audio = audioRef.current;
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+    const musicBox = musicBoxRef.current;
+    if (!musicBox) return;
+    musicBox.setMuted(isMutedRef.current);
+    if (shouldStartNow && !isPausedRef.current && !musicBox.hasStarted()) {
+      musicBox.start(true);
+    }
+  }, []);
+
+  const ensurePlaybackActive = useCallback(
+    (resetTrack = false) => {
+      const musicBox = musicBoxRef.current;
+      const audio = audioRef.current;
+
+      if (useWebAudioFallbackRef.current || !audio) {
+        if (!musicBox) return;
+        musicBox.setMuted(isMutedRef.current);
+        if (isPausedRef.current) return;
+        if (resetTrack || !musicBox.hasStarted()) {
+          musicBox.start(true);
+        } else {
+          musicBox.resume();
+        }
+        return;
+      }
+
+      audio.muted = isMutedRef.current;
+      audio.volume = 0.72;
+      if (resetTrack) {
+        try {
+          audio.currentTime = 0;
+        } catch {
+          // Bỏ qua nếu metadata chưa tải xong
+        }
+      }
+
+      if (isPausedRef.current) return;
+
+      if (audio.paused || resetTrack) {
+        void audio.play().catch((err: unknown) => {
+          const errorName = err instanceof Error ? err.name : '';
+          if (errorName === 'NotAllowedError') {
+            return;
+          }
+          activateWebAudioFallback(userInteractedRef.current);
+        });
+      }
+    },
+    [activateWebAudioFallback]
+  );
+
+  // Khởi tạo nhạc nền FIXED_MUSIC_URL (+ fallback Web Audio API) & tải ảnh cố định
   useEffect(() => {
     const musicBox = new ChristmasMusicBox();
     musicBoxRef.current = musicBox;
 
-    let unlocked = false;
     let detachGestureUnlock = () => {};
 
-    const unlockOnGesture = () => {
-      if (unlocked) return;
-      unlocked = true;
+    const unlockOnFirstGesture = () => {
+      userInteractedRef.current = true;
       detachGestureUnlock();
-      if (!isMutedRef.current && !musicBox.hasStarted()) {
-        musicBox.setMuted(false);
-        musicBox.start(true);
+      if (!isPausedRef.current) {
+        ensurePlaybackActive(false);
       }
     };
 
     detachGestureUnlock = () => {
-      window.removeEventListener('pointerdown', unlockOnGesture);
-      window.removeEventListener('keydown', unlockOnGesture);
+      window.removeEventListener('pointerdown', unlockOnFirstGesture, true);
+      window.removeEventListener('keydown', unlockOnFirstGesture, true);
     };
 
-    void musicBox.tryAutoplay().then((started) => {
-      if (started) {
-        unlocked = true;
-      } else {
-        window.addEventListener('pointerdown', unlockOnGesture, { once: true });
-        window.addEventListener('keydown', unlockOnGesture, { once: true });
-      }
+    window.addEventListener('pointerdown', unlockOnFirstGesture, {
+      once: true,
+      capture: true,
     });
+    window.addEventListener('keydown', unlockOnFirstGesture, {
+      once: true,
+      capture: true,
+    });
+
+    // Thử tự động phát nhẹ nhàng FIXED_MUSIC_URL ngay khi mở trang
+    const audio = audioRef.current;
+    if (audio) {
+      audio.volume = 0.72;
+      audio.muted = isMutedRef.current;
+      void audio.play().catch((err: unknown) => {
+        const errorName = err instanceof Error ? err.name : '';
+        if (errorName === 'NotAllowedError') {
+          // Trình duyệt yêu cầu thao tác chạm/click đầu tiên để mở khóa âm thanh
+          return;
+        }
+        // Chỉ fallback sang Web Audio API nếu FIXED_MUSIC_URL lỗi hoặc không khả dụng
+        activateWebAudioFallback(false);
+      });
+    }
 
     let cancelled = false;
     const loadPermanentPhotos = async () => {
@@ -200,10 +285,41 @@ export default function App() {
     return () => {
       cancelled = true;
       detachGestureUnlock();
+      if (customAudioUrlRef.current) {
+        URL.revokeObjectURL(customAudioUrlRef.current);
+      }
       musicBox.dispose();
       musicBoxRef.current = null;
     };
-  }, []);
+  }, [activateWebAudioFallback, ensurePlaybackActive]);
+
+  // Đồng bộ nguồn nhạc khi người dùng chọn/huỷ file MP3 tạm thời
+  useEffect(() => {
+    if (!hasMountedAudioRef.current) {
+      hasMountedAudioRef.current = true;
+      return;
+    }
+
+    useWebAudioFallbackRef.current = false;
+    musicBoxRef.current?.stop();
+
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    audio.load();
+    audio.volume = 0.72;
+    audio.muted = isMutedRef.current;
+
+    if (!isPausedRef.current) {
+      void audio.play().catch((err: unknown) => {
+        const errorName = err instanceof Error ? err.name : '';
+        if (errorName === 'NotAllowedError') {
+          return;
+        }
+        activateWebAudioFallback(userInteractedRef.current);
+      });
+    }
+  }, [customAudioUrl, activateWebAudioFallback]);
 
   useEffect(() => {
     const onFsChange = () => {
@@ -240,14 +356,21 @@ export default function App() {
 
   const handleTogglePauseSilent = useCallback(() => {
     if (elapsedRef.current >= SHOW_DURATION) return;
+    userInteractedRef.current = true;
     const next = !isPausedRef.current;
+    isPausedRef.current = next;
     setIsPaused(next);
+
     if (next) {
-      musicBoxRef.current?.pause();
+      if (useWebAudioFallbackRef.current) {
+        musicBoxRef.current?.pause();
+      } else {
+        audioRef.current?.pause();
+      }
     } else {
-      musicBoxRef.current?.resume();
+      ensurePlaybackActive(false);
     }
-  }, []);
+  }, [ensurePlaybackActive]);
 
   // Phím Space tạm dừng / tiếp tục
   useEffect(() => {
@@ -344,46 +467,72 @@ export default function App() {
   }, []);
 
   const handleSelectAudioFile = useCallback((file: File | null) => {
-    const name = musicBoxRef.current?.setCustomAudioFile(file) ?? null;
-    setCustomAudioName(name);
+    userInteractedRef.current = true;
+    if (customAudioUrlRef.current) {
+      URL.revokeObjectURL(customAudioUrlRef.current);
+    }
+    if (!file) {
+      setCustomAudioUrl(null);
+      setCustomAudioName(null);
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    setCustomAudioUrl(objectUrl);
+    setCustomAudioName(file.name);
   }, []);
 
+  const handleAudioError = useCallback(() => {
+    if (customAudioUrlRef.current) {
+      URL.revokeObjectURL(customAudioUrlRef.current);
+      setCustomAudioUrl(null);
+      setCustomAudioName(null);
+      return;
+    }
+    activateWebAudioFallback(userInteractedRef.current);
+  }, [activateWebAudioFallback]);
+
   const handleStart = useCallback(() => {
+    userInteractedRef.current = true;
     const rootEl = document.documentElement;
     if (rootEl.requestFullscreen && !document.fullscreenElement) {
       rootEl.requestFullscreen().catch(() => {});
     }
 
     setElapsed(0);
+    elapsedRef.current = 0;
     setIsPaused(false);
+    isPausedRef.current = false;
     setReplayKey((k) => k + 1);
     setPhase('playing');
-    musicBoxRef.current?.setMuted(isMuted);
-    if (!musicBoxRef.current?.hasStarted()) {
-      musicBoxRef.current?.start(true);
-    }
-  }, [isMuted]);
+    ensurePlaybackActive(false);
+  }, [ensurePlaybackActive]);
 
   const handleReplay = useCallback(() => {
+    userInteractedRef.current = true;
     setElapsed(0);
     elapsedRef.current = 0;
     setIsPaused(false);
+    isPausedRef.current = false;
     setReplayKey((k) => k + 1);
     setPhase('playing');
-    musicBoxRef.current?.setMuted(isMuted);
-    musicBoxRef.current?.start(true);
-  }, [isMuted]);
+    ensurePlaybackActive(true);
+  }, [ensurePlaybackActive]);
 
   const handleToggleMute = useCallback(() => {
-    setIsMuted((prev) => {
-      const next = !prev;
-      musicBoxRef.current?.setMuted(next);
-      if (!next && !musicBoxRef.current?.hasStarted()) {
-        musicBoxRef.current?.start(true);
-      }
-      return next;
-    });
-  }, []);
+    userInteractedRef.current = true;
+    const next = !isMutedRef.current;
+    isMutedRef.current = next;
+    setIsMuted(next);
+
+    if (audioRef.current) {
+      audioRef.current.muted = next;
+    }
+    musicBoxRef.current?.setMuted(next);
+
+    if (!next && !isPausedRef.current) {
+      ensurePlaybackActive(false);
+    }
+  }, [ensurePlaybackActive]);
 
   const handleToggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -402,6 +551,18 @@ export default function App() {
       onClick={handleStageClick}
       className="relative h-dvh w-full overflow-hidden select-none"
     >
+      {/* Trình phát nhạc nền cố định FIXED_MUSIC_URL (tự động fallback sang Web Audio API nếu lỗi) */}
+      <audio
+        ref={audioRef}
+        src={customAudioUrl || FIXED_MUSIC_URL}
+        loop
+        preload="auto"
+        playsInline
+        muted={isMuted}
+        onError={handleAudioError}
+        className="hidden"
+      />
+
       {/* Nền trời đêm mùa đông, tuyết rơi, đèn nhấp nháy & các làn lời chúc/ảnh */}
       <ChristmasCanvas
         phase={phase}
