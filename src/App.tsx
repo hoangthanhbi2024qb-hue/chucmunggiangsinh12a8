@@ -9,82 +9,19 @@ import {
 import { ChristmasMusicBox } from './audio/musicBox';
 import { ChristmasCanvas } from './components/ChristmasCanvas';
 import { FinaleOverlay } from './components/FinaleOverlay';
+import { PresetExportModal } from './components/PresetExportModal';
 import { StartScreen } from './components/StartScreen';
-import { POLAROID_CAPTIONS, UploadedPhoto } from './data/wishes';
+import {
+  clearLocalPhotosDb,
+  compressFileToPresetEntry,
+  loadLocalPhotosFromDb,
+  presetEntryToUploadedPhoto,
+  saveLocalPhotosToDb,
+} from './data/photoStorage';
+import { BAKED_PRESET_PHOTOS, PresetPhotoEntry } from './data/presetPhotos';
+import { UploadedPhoto } from './data/wishes';
 
 const SHOW_DURATION = 60;
-
-async function processPhotoFile(
-  file: File,
-  captionIndex: number
-): Promise<UploadedPhoto | null> {
-  const objectUrl = URL.createObjectURL(file);
-
-  const loadImg = (src: string): Promise<HTMLImageElement> =>
-    new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Image load failed'));
-      img.src = src;
-    });
-
-  try {
-    let img: HTMLImageElement;
-    try {
-      img = await loadImg(objectUrl);
-    } finally {
-      URL.revokeObjectURL(objectUrl);
-    }
-
-    const srcW = img.naturalWidth || img.width;
-    const srcH = img.naturalHeight || img.height;
-    if (!srcW || !srcH) return null;
-
-    // Pre-scale to max 580px for crisp 2x Polaroid rendering & tiny RAM footprint (50+ photos)
-    const maxDim = 580;
-    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
-    const targetW = Math.max(1, Math.round(srcW * scale));
-    const targetH = Math.max(1, Math.round(srcH * scale));
-
-    const offscreen = document.createElement('canvas');
-    offscreen.width = targetW;
-    offscreen.height = targetH;
-    const octx = offscreen.getContext('2d');
-    if (octx) {
-      octx.imageSmoothingEnabled = true;
-      octx.imageSmoothingQuality = 'high';
-      octx.drawImage(img, 0, 0, targetW, targetH);
-    }
-
-    // Tiny thumbnail for StartScreen preview strip
-    const thumbSize = 96;
-    const tScale = Math.min(1, thumbSize / Math.min(srcW, srcH));
-    const thumbCanvas = document.createElement('canvas');
-    thumbCanvas.width = Math.max(1, Math.round(srcW * tScale));
-    thumbCanvas.height = Math.max(1, Math.round(srcH * tScale));
-    const tctx = thumbCanvas.getContext('2d');
-    if (tctx) {
-      tctx.drawImage(
-        offscreen,
-        0,
-        0,
-        thumbCanvas.width,
-        thumbCanvas.height
-      );
-    }
-    const thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
-
-    return {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-      name: file.name,
-      caption: POLAROID_CAPTIONS[captionIndex % POLAROID_CAPTIONS.length],
-      thumbUrl,
-      renderSource: offscreen,
-    };
-  } catch {
-    return null;
-  }
-}
 
 export default function App() {
   const [phase, setPhase] = useState<'start' | 'playing'>('start');
@@ -94,6 +31,9 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
   const [isProcessingPhotos, setIsProcessingPhotos] = useState<boolean>(false);
+  const [isLoadingPreset, setIsLoadingPreset] = useState<boolean>(true);
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [customAudioName, setCustomAudioName] = useState<string | null>(null);
   const [replayKey, setReplayKey] = useState<number>(0);
 
   const musicBoxRef = useRef<ChristmasMusicBox | null>(null);
@@ -106,12 +46,118 @@ export default function App() {
   const isPausedRef = useRef<boolean>(isPaused);
   isPausedRef.current = isPaused;
 
+  const isMutedRef = useRef<boolean>(isMuted);
+  isMutedRef.current = isMuted;
+
   const isFinished = elapsed >= SHOW_DURATION;
 
+  // Initialize audio + gentle autoplay / first-gesture unlock, and load preset + IndexedDB photos
   useEffect(() => {
-    musicBoxRef.current = new ChristmasMusicBox();
+    const musicBox = new ChristmasMusicBox();
+    musicBoxRef.current = musicBox;
+
+    let unlocked = false;
+    let detachGestureUnlock = () => {};
+
+    const unlockOnGesture = () => {
+      if (unlocked) return;
+      unlocked = true;
+      detachGestureUnlock();
+      if (!isMutedRef.current && !musicBox.hasStarted()) {
+        musicBox.setMuted(false);
+        musicBox.start(true);
+      }
+    };
+
+    detachGestureUnlock = () => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
+    };
+
+    void musicBox.tryAutoplay().then((started) => {
+      if (started) {
+        unlocked = true;
+      } else {
+        window.addEventListener('pointerdown', unlockOnGesture, { once: true });
+        window.addEventListener('keydown', unlockOnGesture, { once: true });
+      }
+    });
+
+    // Load baked preset + /preset-photos.json + locally saved IndexedDB photos
+    let cancelled = false;
+    const loadAllSavedPhotos = async () => {
+      try {
+        let jsonEntries: PresetPhotoEntry[] = [];
+        try {
+          const res = await fetch('/preset-photos.json', { cache: 'no-store' });
+          if (res.ok) {
+            const parsed = (await res.json()) as unknown;
+            if (Array.isArray(parsed)) {
+              jsonEntries = parsed.filter(
+                (item): item is PresetPhotoEntry =>
+                  Boolean(
+                    item &&
+                      typeof item === 'object' &&
+                      typeof (item as PresetPhotoEntry).dataUrl === 'string'
+                  )
+              );
+            }
+          }
+        } catch {
+          // No external preset JSON present
+        }
+
+        const localEntries = await loadLocalPhotosFromDb();
+
+        const seenIds = new Set<string>();
+        const combined: Array<{
+          entry: PresetPhotoEntry;
+          sourceType: 'preset' | 'local';
+        }> = [];
+
+        for (const entry of [...BAKED_PRESET_PHOTOS, ...jsonEntries]) {
+          if (!seenIds.has(entry.id)) {
+            seenIds.add(entry.id);
+            combined.push({ entry, sourceType: 'preset' });
+          }
+        }
+        for (const entry of localEntries) {
+          if (!seenIds.has(entry.id)) {
+            seenIds.add(entry.id);
+            combined.push({ entry, sourceType: 'local' });
+          }
+        }
+
+        const loaded: UploadedPhoto[] = [];
+        const chunkSize = 8;
+        for (let i = 0; i < combined.length; i += chunkSize) {
+          const batch = combined.slice(i, i + chunkSize);
+          const decoded = await Promise.all(
+            batch.map(({ entry, sourceType }) =>
+              presetEntryToUploadedPhoto(entry, sourceType)
+            )
+          );
+          for (const photo of decoded) {
+            if (photo) loaded.push(photo);
+          }
+        }
+
+        if (!cancelled && loaded.length > 0) {
+          setPhotos(loaded);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingPreset(false);
+        }
+      }
+    };
+
+    void loadAllSavedPhotos();
+
     return () => {
-      musicBoxRef.current?.dispose();
+      cancelled = true;
+      detachGestureUnlock();
+      musicBox.dispose();
       musicBoxRef.current = null;
     };
   }, []);
@@ -180,13 +226,13 @@ export default function App() {
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (phase !== 'playing') return;
       const target = e.target as HTMLElement | null;
-      if (target?.closest('button, input, a')) return;
+      if (target?.closest('button, input, a, [role="dialog"]')) return;
       handleTogglePauseSilent();
     },
     [phase, handleTogglePauseSilent]
   );
 
-  // Batch photo upload (supports 20-50+ images, always appends)
+  // Compress (900px, JPEG 0.72), append, and persist locally in IndexedDB
   const handleAddPhotos = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
@@ -197,21 +243,40 @@ export default function App() {
 
     setIsProcessingPhotos(true);
     const baseIndex = photosRef.current.length;
-    const chunkSize = 6;
-    const collected: UploadedPhoto[] = [];
+    const chunkSize = 5;
+    const newPhotos: UploadedPhoto[] = [];
 
     try {
       for (let i = 0; i < imageFiles.length; i += chunkSize) {
         const batch = imageFiles.slice(i, i + chunkSize);
-        const results = await Promise.all(
-          batch.map((file, idx) => processPhotoFile(file, baseIndex + i + idx))
+        const compressed = await Promise.all(
+          batch.map((file, idx) =>
+            compressFileToPresetEntry(file, baseIndex + i + idx)
+          )
         );
-        for (const item of results) {
-          if (item) collected.push(item);
+        const decoded = await Promise.all(
+          compressed.map((entry) =>
+            entry ? presetEntryToUploadedPhoto(entry, 'local') : null
+          )
+        );
+        for (const item of decoded) {
+          if (item) newPhotos.push(item);
         }
       }
-      if (collected.length > 0) {
-        setPhotos((prev) => [...prev, ...collected]);
+
+      if (newPhotos.length > 0) {
+        const nextPhotos = [...photosRef.current, ...newPhotos];
+        setPhotos(nextPhotos);
+
+        const localEntries: PresetPhotoEntry[] = nextPhotos
+          .filter((p) => p.sourceType === 'local')
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            caption: p.caption,
+            dataUrl: p.dataUrl,
+          }));
+        void saveLocalPhotosToDb(localEntries);
       }
     } finally {
       setIsProcessingPhotos(false);
@@ -219,11 +284,29 @@ export default function App() {
   }, []);
 
   const handleRemovePhoto = useCallback((id: string) => {
-    setPhotos((prev) => prev.filter((p) => p.id !== id));
+    setPhotos((prev) => {
+      const next = prev.filter((p) => p.id !== id);
+      const localEntries: PresetPhotoEntry[] = next
+        .filter((p) => p.sourceType === 'local')
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          caption: p.caption,
+          dataUrl: p.dataUrl,
+        }));
+      void saveLocalPhotosToDb(localEntries);
+      return next;
+    });
   }, []);
 
-  const handleClearPhotos = useCallback(() => {
-    setPhotos([]);
+  const handleClearLocalPhotos = useCallback(() => {
+    setPhotos((prev) => prev.filter((p) => p.sourceType === 'preset'));
+    void clearLocalPhotosDb();
+  }, []);
+
+  const handleSelectAudioFile = useCallback((file: File | null) => {
+    const name = musicBoxRef.current?.setCustomAudioFile(file) ?? null;
+    setCustomAudioName(name);
   }, []);
 
   const handleStart = useCallback(() => {
@@ -237,7 +320,9 @@ export default function App() {
     setReplayKey((k) => k + 1);
     setPhase('playing');
     musicBoxRef.current?.setMuted(isMuted);
-    musicBoxRef.current?.start();
+    if (!musicBoxRef.current?.hasStarted()) {
+      musicBoxRef.current?.start(true);
+    }
   }, [isMuted]);
 
   const handleReplay = useCallback(() => {
@@ -247,13 +332,16 @@ export default function App() {
     setReplayKey((k) => k + 1);
     setPhase('playing');
     musicBoxRef.current?.setMuted(isMuted);
-    musicBoxRef.current?.start();
+    musicBoxRef.current?.start(true);
   }, [isMuted]);
 
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
       const next = !prev;
       musicBoxRef.current?.setMuted(next);
+      if (!next && !musicBoxRef.current?.hasStarted()) {
+        musicBoxRef.current?.start(true);
+      }
       return next;
     });
   }, []);
@@ -337,10 +425,22 @@ export default function App() {
         <StartScreen
           photos={photos}
           isProcessingPhotos={isProcessingPhotos}
+          isLoadingPreset={isLoadingPreset}
+          customAudioName={customAudioName}
           onAddPhotos={handleAddPhotos}
           onRemovePhoto={handleRemovePhoto}
-          onClearPhotos={handleClearPhotos}
+          onClearLocalPhotos={handleClearLocalPhotos}
+          onSelectAudioFile={handleSelectAudioFile}
+          onOpenExportModal={() => setShowExportModal(true)}
           onStart={handleStart}
+        />
+      )}
+
+      {/* Export Preset Modal */}
+      {showExportModal && (
+        <PresetExportModal
+          photos={photos}
+          onClose={() => setShowExportModal(false)}
         />
       )}
 

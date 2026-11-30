@@ -81,5 +81,7 @@ export interface UploadedPhoto {
   name: string;
   caption: string;
   thumbUrl: string;
+  dataUrl: string;
   renderSource: HTMLCanvasElement | HTMLImageElement;
+  sourceType: 'preset' | 'local';
 }

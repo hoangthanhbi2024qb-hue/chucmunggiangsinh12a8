@@ -1,25 +1,36 @@
 import React, { useRef } from 'react';
-import { X } from 'lucide-react';
+import { Download, Music, X } from 'lucide-react';
 import { UploadedPhoto } from '../data/wishes';
 
 interface StartScreenProps {
   photos: UploadedPhoto[];
   isProcessingPhotos: boolean;
+  isLoadingPreset: boolean;
+  customAudioName: string | null;
   onAddPhotos: (files: FileList | null) => void;
   onRemovePhoto: (id: string) => void;
-  onClearPhotos: () => void;
+  onClearLocalPhotos: () => void;
+  onSelectAudioFile: (file: File | null) => void;
+  onOpenExportModal: () => void;
   onStart: () => void;
 }
 
 export const StartScreen: React.FC<StartScreenProps> = ({
   photos,
   isProcessingPhotos,
+  isLoadingPreset,
+  customAudioName,
   onAddPhotos,
   onRemovePhoto,
-  onClearPhotos,
+  onClearLocalPhotos,
+  onSelectAudioFile,
+  onOpenExportModal,
   onStart,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+
+  const hasLocalPhotos = photos.some((p) => p.sourceType === 'local');
 
   return (
     <main className="relative z-10 flex min-h-dvh w-full items-center justify-center px-4 py-14">
@@ -42,14 +53,14 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           Gửi trọn yêu thương đến tập thể 12A8
         </p>
 
-        <div className="mx-auto my-6 h-px w-28 bg-gradient-to-r from-transparent via-[#f4d06f]/50 to-transparent" />
+        <div className="mx-auto my-5 h-px w-28 bg-gradient-to-r from-transparent via-[#f4d06f]/50 to-transparent" />
 
         <p className="font-ui mx-auto max-w-md text-sm leading-relaxed text-slate-200/90 sm:text-[15px]">
           Dành một phút chậm lại giữa mùa đông cuối cấp để cùng đọc những lời chúc an lành và ngắm lại những khoảnh khắc đáng nhớ của chúng mình.
         </p>
 
-        {/* Photo Uploader (supports 20-50+ photos & appending multiple batches) */}
-        <div className="mt-7 flex flex-col items-center gap-3">
+        {/* Photo & Optional Audio Setup */}
+        <div className="mt-6 flex flex-col items-center gap-3">
           <input
             ref={fileInputRef}
             type="file"
@@ -61,38 +72,94 @@ export const StartScreen: React.FC<StartScreenProps> = ({
               e.target.value = '';
             }}
           />
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*"
+            className="hidden"
+            onChange={(e) => {
+              onSelectAudioFile(e.target.files?.[0] || null);
+              e.target.value = '';
+            }}
+          />
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={isProcessingPhotos}
-            className="font-ui inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#f4d06f]/40 bg-[#112a4d]/85 px-5 py-2.5 text-sm font-medium text-[#fef3c7] transition-all duration-200 hover:border-[#f4d06f]/80 hover:bg-[#173663] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f] active:scale-[0.98] disabled:opacity-60"
-          >
-            <span>
-              {isProcessingPhotos
-                ? '⏳ Đang xử lý ảnh kỷ niệm...'
-                : photos.length > 0
-                ? '📷 Thêm tiếp ảnh kỷ niệm lớp 12A8'
-                : '📷 Thêm ảnh kỷ niệm lớp 12A8'}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={isProcessingPhotos}
+              className="font-ui inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#f4d06f]/40 bg-[#112a4d]/85 px-5 py-2.5 text-sm font-medium text-[#fef3c7] transition-all duration-200 hover:border-[#f4d06f]/80 hover:bg-[#173663] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f] active:scale-[0.98] disabled:opacity-60"
+            >
+              <span>
+                {isProcessingPhotos
+                  ? '⏳ Đang nén & lưu ảnh...'
+                  : photos.length > 0
+                  ? '📷 Thêm ảnh kỷ niệm lớp 12A8'
+                  : '📷 Thêm ảnh kỷ niệm lớp 12A8'}
+              </span>
+            </button>
 
-          {photos.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => audioInputRef.current?.click()}
+              title="Chọn file nhạc MP3 riêng (nếu không chọn sẽ dùng giai điệu hộp nhạc tích hợp sẵn)"
+              className="font-ui inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 py-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/15 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f]"
+            >
+              <Music className="h-4 w-4 text-[#fde68a]" />
+              <span>{customAudioName ? 'Đổi nhạc MP3' : 'Chọn nhạc MP3'}</span>
+            </button>
+          </div>
+
+          {customAudioName && (
+            <div className="flex items-center gap-2 text-xs text-[#fde68a]">
+              <span className="max-w-[240px] truncate">🎵 {customAudioName}</span>
+              <button
+                type="button"
+                onClick={() => onSelectAudioFile(null)}
+                className="cursor-pointer text-slate-300 underline-offset-2 hover:text-rose-300 hover:underline"
+              >
+                Dùng nhạc mặc định
+              </button>
+            </div>
+          )}
+
+          {isLoadingPreset ? (
+            <p className="font-ui text-xs text-slate-300">
+              Đang tải ảnh kỷ niệm lớp 12A8...
+            </p>
+          ) : photos.length > 0 ? (
             <div className="flex flex-col items-center gap-2.5">
-              <div className="flex items-center gap-2 text-xs font-medium sm:text-sm">
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-medium sm:text-sm">
                 <span className="font-ui text-[#a7f3d0]">
-                  Đã chọn {photos.length} ảnh 12A8 ❄️
+                  Đã sẵn sàng {photos.length} ảnh 12A8 ❄️
                 </span>
+
                 <span aria-hidden="true" className="text-slate-400">
                   ·
                 </span>
                 <button
                   type="button"
-                  onClick={onClearPhotos}
-                  className="font-ui cursor-pointer text-slate-300/85 underline-offset-2 transition-colors hover:text-rose-300 hover:underline"
+                  onClick={onOpenExportModal}
+                  className="font-ui inline-flex cursor-pointer items-center gap-1 text-[#fde68a] underline-offset-2 transition-colors hover:underline"
                 >
-                  Xóa tất cả
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Xuất Preset cố định</span>
                 </button>
+
+                {hasLocalPhotos && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-400">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onClearLocalPhotos}
+                      className="font-ui cursor-pointer text-slate-300/85 underline-offset-2 transition-colors hover:text-rose-300 hover:underline"
+                    >
+                      Xóa ảnh đã chọn
+                    </button>
+                  </>
+                )}
               </div>
 
               <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
@@ -106,14 +173,16 @@ export const StartScreen: React.FC<StartScreenProps> = ({
                       alt={photo.name}
                       className="h-full w-full object-cover"
                     />
-                    <button
-                      type="button"
-                      onClick={() => onRemovePhoto(photo.id)}
-                      aria-label={`Xóa ảnh ${photo.name}`}
-                      className="absolute inset-0 flex cursor-pointer items-center justify-center bg-slate-950/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-visible:opacity-100"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    {photo.sourceType === 'local' && (
+                      <button
+                        type="button"
+                        onClick={() => onRemovePhoto(photo.id)}
+                        aria-label={`Xóa ảnh ${photo.name}`}
+                        className="absolute inset-0 flex cursor-pointer items-center justify-center bg-slate-950/65 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-visible:opacity-100"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 ))}
                 {photos.length > 7 && (
@@ -125,7 +194,7 @@ export const StartScreen: React.FC<StartScreenProps> = ({
             </div>
           ) : (
             <p className="font-ui text-xs text-slate-300/75">
-              Có thể chọn nhiều ảnh cùng lúc (20–50+ ảnh) hoặc bấm thêm nhiều lần
+              Có thể chọn 20–50+ ảnh và xuất Preset để cố định ảnh trên link Vercel
             </p>
           )}
         </div>

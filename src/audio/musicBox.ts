@@ -1,3 +1,7 @@
+// Đặt đường dẫn file MP3 vào đây nếu bạn muốn phát nhạc riêng (ví dụ: '/christmas-bgm.mp3' đặt trong thư mục public/).
+// Nếu để trống '', ứng dụng sẽ tự động phát giai điệu Giáng Sinh tích hợp sẵn bằng Web Audio API (hoạt động offline).
+export const AUDIO_URL = '';
+
 interface MelodyNote {
   freq: number;
   beats: number;
@@ -17,22 +21,78 @@ const NOTE: Record<string, number> = {
   D4: 293.66,
   E4: 329.63,
   F4: 349.23,
-  Fs4: 369.99,
   G4: 392.0,
   A4: 440.0,
-  Bb4: 466.16,
   B4: 493.88,
   C5: 523.25,
   D5: 587.33,
   E5: 659.25,
   F5: 698.46,
   G5: 783.99,
-  A5: 880.0,
 };
 
-// Gentle arrangement combining "We Wish You a Merry Christmas" & "Silent Night"
+// Built-in festive holiday chimes: Jingle Bells + We Wish You a Merry Christmas + Silent Night
 const MELODY_SEQUENCE: MelodyNote[] = [
-  // "We Wish You a Merry Christmas"
+  // Jingle Bells chorus
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.C3 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 2 },
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.C3 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 2 },
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.G3 },
+  { freq: NOTE.G4, beats: 1 },
+  { freq: NOTE.C4, beats: 1.5, bassFreq: NOTE.C3 },
+  { freq: NOTE.D4, beats: 0.5 },
+  { freq: NOTE.E4, beats: 3 },
+  { freq: NOTE.REST, beats: 1 },
+
+  { freq: NOTE.F4, beats: 1, bassFreq: NOTE.F3 },
+  { freq: NOTE.F4, beats: 1 },
+  { freq: NOTE.F4, beats: 1.5 },
+  { freq: NOTE.F4, beats: 0.5 },
+  { freq: NOTE.F4, beats: 1, bassFreq: NOTE.C3 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 0.5 },
+  { freq: NOTE.E4, beats: 0.5 },
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.G3 },
+  { freq: NOTE.D4, beats: 1 },
+  { freq: NOTE.D4, beats: 1 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.D4, beats: 2, bassFreq: NOTE.G3 },
+  { freq: NOTE.G4, beats: 2 },
+
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.C3 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 2 },
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.C3 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 2 },
+  { freq: NOTE.E4, beats: 1, bassFreq: NOTE.G3 },
+  { freq: NOTE.G4, beats: 1 },
+  { freq: NOTE.C4, beats: 1.5, bassFreq: NOTE.C3 },
+  { freq: NOTE.D4, beats: 0.5 },
+  { freq: NOTE.E4, beats: 3 },
+  { freq: NOTE.REST, beats: 1 },
+
+  { freq: NOTE.F4, beats: 1, bassFreq: NOTE.F3 },
+  { freq: NOTE.F4, beats: 1 },
+  { freq: NOTE.F4, beats: 1.5 },
+  { freq: NOTE.F4, beats: 0.5 },
+  { freq: NOTE.F4, beats: 1, bassFreq: NOTE.C3 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 1 },
+  { freq: NOTE.E4, beats: 0.5 },
+  { freq: NOTE.E4, beats: 0.5 },
+  { freq: NOTE.G4, beats: 1, bassFreq: NOTE.G3 },
+  { freq: NOTE.G4, beats: 1 },
+  { freq: NOTE.F4, beats: 1 },
+  { freq: NOTE.D4, beats: 1 },
+  { freq: NOTE.C4, beats: 3, bassFreq: NOTE.C3 },
+  { freq: NOTE.REST, beats: 1 },
+
+  // We Wish You a Merry Christmas
   { freq: NOTE.G4, beats: 1, bassFreq: NOTE.C3 },
   { freq: NOTE.C5, beats: 1, bassFreq: NOTE.E3 },
   { freq: NOTE.C5, beats: 0.5 },
@@ -65,53 +125,7 @@ const MELODY_SEQUENCE: MelodyNote[] = [
   { freq: NOTE.A4, beats: 1, bassFreq: NOTE.D3 },
   { freq: NOTE.D5, beats: 1, bassFreq: NOTE.G3 },
   { freq: NOTE.B4, beats: 1 },
-  { freq: NOTE.C5, beats: 2, bassFreq: NOTE.C3 },
-  { freq: NOTE.REST, beats: 1 },
-
-  // "Silent Night" gentle bridge
-  { freq: NOTE.G4, beats: 1.5, bassFreq: NOTE.C3 },
-  { freq: NOTE.A4, beats: 0.5 },
-  { freq: NOTE.G4, beats: 1 },
-  { freq: NOTE.E4, beats: 3, bassFreq: NOTE.G3 },
-
-  { freq: NOTE.G4, beats: 1.5, bassFreq: NOTE.C3 },
-  { freq: NOTE.A4, beats: 0.5 },
-  { freq: NOTE.G4, beats: 1 },
-  { freq: NOTE.E4, beats: 3, bassFreq: NOTE.G3 },
-
-  { freq: NOTE.D5, beats: 2, bassFreq: NOTE.G3 },
-  { freq: NOTE.D5, beats: 1 },
-  { freq: NOTE.B4, beats: 3, bassFreq: NOTE.D3 },
-
-  { freq: NOTE.C5, beats: 2, bassFreq: NOTE.C3 },
-  { freq: NOTE.C5, beats: 1 },
-  { freq: NOTE.G4, beats: 3, bassFreq: NOTE.E3 },
-
-  { freq: NOTE.A4, beats: 2, bassFreq: NOTE.F3 },
-  { freq: NOTE.A4, beats: 1 },
-  { freq: NOTE.C5, beats: 1.5, bassFreq: NOTE.F3 },
-  { freq: NOTE.B4, beats: 0.5 },
-  { freq: NOTE.A4, beats: 1 },
-  { freq: NOTE.G4, beats: 1.5, bassFreq: NOTE.C3 },
-  { freq: NOTE.A4, beats: 0.5 },
-  { freq: NOTE.G4, beats: 1 },
-  { freq: NOTE.E4, beats: 3, bassFreq: NOTE.G3 },
-
-  { freq: NOTE.D5, beats: 2, bassFreq: NOTE.G3 },
-  { freq: NOTE.D5, beats: 1 },
-  { freq: NOTE.F5, beats: 1.5, bassFreq: NOTE.G3 },
-  { freq: NOTE.D5, beats: 0.5 },
-  { freq: NOTE.B4, beats: 1 },
-  { freq: NOTE.C5, beats: 3, bassFreq: NOTE.C3 },
-  { freq: NOTE.E5, beats: 3, bassFreq: NOTE.G3 },
-
-  { freq: NOTE.C5, beats: 1.5, bassFreq: NOTE.C3 },
-  { freq: NOTE.G4, beats: 0.5 },
-  { freq: NOTE.E4, beats: 1 },
-  { freq: NOTE.G4, beats: 1.5, bassFreq: NOTE.G3 },
-  { freq: NOTE.F4, beats: 0.5 },
-  { freq: NOTE.D4, beats: 1 },
-  { freq: NOTE.C4, beats: 3.5, bassFreq: NOTE.C3 },
+  { freq: NOTE.C5, beats: 2.5, bassFreq: NOTE.C3 },
   { freq: NOTE.REST, beats: 1.5 },
 ];
 
@@ -125,17 +139,25 @@ export class ChristmasMusicBox {
   private isMuted = false;
   private noteIndex = 0;
   private nextNoteTime = 0;
-  private readonly beatDuration = 0.48; // ~125 BPM gentle music box waltz
+  private readonly beatDuration = 0.44;
+
+  // Optional MP3 audio element (AUDIO_URL or user-picked MP3)
+  private audioEl: HTMLAudioElement | null = null;
+  private customAudioSrc: string = AUDIO_URL.trim();
+  private customObjectUrl: string | null = null;
 
   private ensureContext(): boolean {
     if (typeof window === 'undefined') return false;
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
     if (!AudioCtx) return false;
 
     if (!this.ctx) {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.isMuted ? 0 : 0.36;
+      this.masterGain.gain.value = this.isMuted ? 0 : 0.34;
 
       this.delayNode = this.ctx.createDelay(1.0);
       this.delayNode.delayTime.value = 0.28;
@@ -156,29 +178,133 @@ export class ChristmasMusicBox {
     return true;
   }
 
-  public start(): void {
+  public setCustomAudioFile(file: File | null): string | null {
+    if (this.customObjectUrl) {
+      URL.revokeObjectURL(this.customObjectUrl);
+      this.customObjectUrl = null;
+    }
+    if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl = null;
+    }
+
+    if (!file) {
+      this.customAudioSrc = AUDIO_URL.trim();
+      return null;
+    }
+
+    const url = URL.createObjectURL(file);
+    this.customObjectUrl = url;
+    this.customAudioSrc = url;
+
+    if (this.isPlaying) {
+      this.start();
+    }
+    return file.name;
+  }
+
+  public hasStarted(): boolean {
+    return this.isPlaying;
+  }
+
+  public async tryAutoplay(): Promise<boolean> {
+    if (this.isPlaying) return true;
+
+    if (this.customAudioSrc) {
+      try {
+        await this.startHtmlAudio(false);
+        this.isPlaying = true;
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    if (!this.ensureContext() || !this.ctx) return false;
+    try {
+      if (this.ctx.state === 'suspended') {
+        await this.ctx.resume();
+      }
+      if ((this.ctx.state as string) === 'running') {
+        this.startWebAudioLoop();
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  public start(resetPosition = true): void {
+    if (this.customAudioSrc) {
+      this.stopWebAudioLoop();
+      this.startHtmlAudio(resetPosition).catch(() => {
+        // Fallback to built-in Web Audio chimes if MP3 fails to load/play
+        this.customAudioSrc = '';
+        this.startWebAudioLoop(resetPosition);
+      });
+      this.isPlaying = true;
+      return;
+    }
+
+    this.startWebAudioLoop(resetPosition);
+  }
+
+  private async startHtmlAudio(resetPosition: boolean): Promise<void> {
+    if (!this.audioEl || this.audioEl.src !== this.customAudioSrc) {
+      if (this.audioEl) {
+        this.audioEl.pause();
+      }
+      const el = new Audio(this.customAudioSrc);
+      el.loop = true;
+      el.volume = this.isMuted ? 0 : 0.55;
+      el.muted = this.isMuted;
+      this.audioEl = el;
+    }
+    if (resetPosition) {
+      this.audioEl.currentTime = 0;
+    }
+    await this.audioEl.play();
+  }
+
+  private startWebAudioLoop(resetPosition = true): void {
     if (!this.ensureContext() || !this.ctx) return;
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
     this.stopScheduler();
-    this.noteIndex = 0;
+    if (resetPosition) {
+      this.noteIndex = 0;
+    }
     this.isPlaying = true;
     this.nextNoteTime = this.ctx.currentTime + 0.08;
     this.startScheduler();
   }
 
+  private stopWebAudioLoop(): void {
+    this.stopScheduler();
+  }
+
   public pause(): void {
     this.isPlaying = false;
     this.stopScheduler();
+    if (this.audioEl) {
+      this.audioEl.pause();
+    }
     if (this.ctx && this.ctx.state === 'running') {
       void this.ctx.suspend();
     }
   }
 
   public resume(): void {
+    if (this.customAudioSrc && this.audioEl) {
+      this.isPlaying = true;
+      this.audioEl.play().catch(() => {});
+      return;
+    }
+
     if (!this.ctx) {
-      this.start();
+      this.start(false);
       return;
     }
     if (this.ctx.state === 'suspended') {
@@ -195,17 +321,33 @@ export class ChristmasMusicBox {
     this.isPlaying = false;
     this.stopScheduler();
     this.noteIndex = 0;
+    if (this.audioEl) {
+      this.audioEl.pause();
+      this.audioEl.currentTime = 0;
+    }
   }
 
   public setMuted(muted: boolean): void {
     this.isMuted = muted;
+    if (this.audioEl) {
+      this.audioEl.muted = muted;
+      this.audioEl.volume = muted ? 0 : 0.55;
+    }
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.36, this.ctx.currentTime, 0.04);
+      this.masterGain.gain.setTargetAtTime(
+        muted ? 0 : 0.34,
+        this.ctx.currentTime,
+        0.04
+      );
     }
   }
 
   public dispose(): void {
     this.stop();
+    if (this.customObjectUrl) {
+      URL.revokeObjectURL(this.customObjectUrl);
+      this.customObjectUrl = null;
+    }
     if (this.ctx) {
       void this.ctx.close();
       this.ctx = null;
@@ -236,10 +378,15 @@ export class ChristmasMusicBox {
       const durationSec = note.beats * this.beatDuration;
 
       if (note.freq > 0) {
-        this.playBellNote(note.freq, this.nextNoteTime, Math.max(0.8, durationSec * 1.4), 0.24);
+        this.playBellNote(
+          note.freq,
+          this.nextNoteTime,
+          Math.max(0.75, durationSec * 1.4),
+          0.24
+        );
       }
       if (note.bassFreq && note.bassFreq > 0) {
-        this.playBellNote(note.bassFreq, this.nextNoteTime, 1.4, 0.09);
+        this.playBellNote(note.bassFreq, this.nextNoteTime, 1.35, 0.09);
       }
 
       this.nextNoteTime += durationSec;
@@ -247,10 +394,14 @@ export class ChristmasMusicBox {
     }
   }
 
-  private playBellNote(freq: number, startTime: number, duration: number, volume: number): void {
+  private playBellNote(
+    freq: number,
+    startTime: number,
+    duration: number,
+    volume: number
+  ): void {
     if (!this.ctx || !this.masterGain) return;
 
-    // Fundamental sine tone
     const osc1 = this.ctx.createOscillator();
     const gain1 = this.ctx.createGain();
     osc1.type = 'sine';
@@ -265,7 +416,6 @@ export class ChristmasMusicBox {
     osc1.start(startTime);
     osc1.stop(startTime + duration + 0.05);
 
-    // Subtle music-box tine overtone (2x harmonic, fast decay)
     const osc2 = this.ctx.createOscillator();
     const gain2 = this.ctx.createGain();
     osc2.type = 'triangle';
