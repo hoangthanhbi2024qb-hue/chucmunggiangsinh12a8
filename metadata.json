@@ -1,0 +1,6 @@
+{
+  "name": "Giáng Sinh Lớp 12A8",
+  "description": "Ứng dụng thiệp Giáng Sinh 60 giây dành riêng cho Lớp 12A8 với hiệu ứng tuyết rơi, đèn trang trí, lời chúc bay chậm và ảnh kỷ niệm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
