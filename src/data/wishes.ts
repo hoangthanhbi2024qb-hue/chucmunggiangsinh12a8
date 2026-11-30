@@ -78,8 +78,8 @@ export const POLAROID_CAPTIONS: string[] = [
 
 export interface UploadedPhoto {
   id: string;
-  url: string;
   name: string;
   caption: string;
-  imgElement: HTMLImageElement;
+  thumbUrl: string;
+  renderSource: HTMLCanvasElement | HTMLImageElement;
 }

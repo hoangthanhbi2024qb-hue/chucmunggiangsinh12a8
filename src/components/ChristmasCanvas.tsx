@@ -29,33 +29,29 @@ interface BgStar {
   speed: number;
 }
 
-interface FloatingWish {
+interface LaneWish {
   id: number;
+  laneIndex: number;
   wish: WishItem;
-  lines: string[];
-  x: number; // center x
-  y: number; // top y
+  x: number;
+  y: number;
   width: number;
   height: number;
-  speedY: number;
-  swayPhase: number;
-  swayAmp: number;
+  speedX: number;
   opacity: number;
   fontSize: number;
-  lineHeight: number;
 }
 
-interface FloatingPhoto {
+interface LanePhoto {
   id: number;
+  laneIndex: number;
   photo: UploadedPhoto;
-  x: number; // center x
-  y: number; // top y
+  x: number;
+  y: number;
   cardW: number;
   cardH: number;
-  speedY: number;
+  speedX: number;
   rotation: number;
-  swayPhase: number;
-  swayAmp: number;
   opacity: number;
 }
 
@@ -72,22 +68,22 @@ interface Sparkle {
 
 const ACCENT_STYLES: Record<
   WishItem['accent'],
-  { border: string; glow: string; ornament: string }
+  { border: string; glow: string; dot: string }
 > = {
   gold: {
-    border: 'rgba(244, 208, 111, 0.42)',
-    glow: 'rgba(244, 208, 111, 0.16)',
-    ornament: '#f4d06f',
+    border: 'rgba(244, 208, 111, 0.44)',
+    glow: 'rgba(244, 208, 111, 0.14)',
+    dot: '#f4d06f',
   },
   emerald: {
-    border: 'rgba(74, 222, 128, 0.36)',
-    glow: 'rgba(52, 211, 153, 0.14)',
-    ornament: '#6ee7b7',
+    border: 'rgba(74, 222, 128, 0.38)',
+    glow: 'rgba(52, 211, 153, 0.12)',
+    dot: '#6ee7b7',
   },
   crimson: {
-    border: 'rgba(248, 113, 113, 0.38)',
-    glow: 'rgba(248, 113, 113, 0.14)',
-    ornament: '#fca5a5',
+    border: 'rgba(248, 113, 113, 0.4)',
+    glow: 'rgba(248, 113, 113, 0.12)',
+    dot: '#fca5a5',
   },
 };
 
@@ -116,26 +112,13 @@ function roundRectPath(
   ctx.closePath();
 }
 
-function wrapLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string[] {
-  const words = text.split(' ');
-  const lines: string[] = [];
-  let current = '';
-
-  for (const word of words) {
-    const test = current ? `${current} ${word}` : word;
-    if (ctx.measureText(test).width <= maxWidth) {
-      current = test;
-    } else {
-      if (current) lines.push(current);
-      current = word;
-    }
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
   }
-  if (current) lines.push(current);
-  return lines;
+  return arr;
 }
 
 export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
@@ -147,7 +130,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Sync latest React props into refs for 60fps animation loop without rebinding canvas
   const stateRef = useRef({
     phase,
     elapsed,
@@ -156,7 +138,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
   });
   stateRef.current = { phase, elapsed, isPaused, photos };
 
-  // Simulation mutable state
   const simRef = useRef<{
     width: number;
     height: number;
@@ -164,17 +145,19 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
     animClock: number;
     snow: Snowflake[];
     stars: BgStar[];
-    wishes: FloatingWish[];
-    floatingPhotos: FloatingPhoto[];
+    wishes: LaneWish[];
+    floatingPhotos: LanePhoto[];
     sparkles: Sparkle[];
     nextEntityId: number;
-    wishIndex: number;
-    photoIndex: number;
-    lastWishSpawnTime: number;
-    lastPhotoSpawnTime: number;
-    burstTriggered: boolean;
+    wishCursor: number;
+    wishLaneCursor: number;
+    photoLaneCursor: number;
+    photoDeck: UploadedPhoto[];
+    lastShownPhotoId: string | null;
     knownPhotoIds: Set<string>;
-    priorityPhotoQueue: UploadedPhoto[];
+    lastWishSpawnClock: number;
+    lastPhotoSpawnClock: number;
+    burstTriggered: boolean;
   }>({
     width: 1280,
     height: 720,
@@ -186,43 +169,58 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
     floatingPhotos: [],
     sparkles: [],
     nextEntityId: 1,
-    wishIndex: 0,
-    photoIndex: 0,
-    lastWishSpawnTime: -10,
-    lastPhotoSpawnTime: -10,
-    burstTriggered: false,
+    wishCursor: 0,
+    wishLaneCursor: 0,
+    photoLaneCursor: 0,
+    photoDeck: [],
+    lastShownPhotoId: null,
     knownPhotoIds: new Set<string>(),
-    priorityPhotoQueue: [],
+    lastWishSpawnClock: -10,
+    lastPhotoSpawnClock: -10,
+    burstTriggered: false,
   });
 
-  // Track newly added photos mid-show so they appear promptly
+  // Sync newly added photos cleanly into the shuffled queue without overwriting
   useEffect(() => {
     const sim = simRef.current;
+    const activeIds = new Set(photos.map((p) => p.id));
+
+    // Remove deleted photos from deck
+    sim.photoDeck = sim.photoDeck.filter((p) => activeIds.has(p.id));
+
+    // Queue newly uploaded photos so every single one gets displayed
+    const newlyAdded: UploadedPhoto[] = [];
     for (const p of photos) {
       if (!sim.knownPhotoIds.has(p.id)) {
         sim.knownPhotoIds.add(p.id);
-        if (stateRef.current.phase === 'playing') {
-          sim.priorityPhotoQueue.push(p);
-        }
+        newlyAdded.push(p);
       }
     }
-    // Remove deleted photos from priority queue
-    const activeIds = new Set(photos.map((p) => p.id));
-    sim.priorityPhotoQueue = sim.priorityPhotoQueue.filter((p) => activeIds.has(p.id));
+    if (newlyAdded.length > 0) {
+      sim.photoDeck = [...newlyAdded, ...sim.photoDeck];
+    }
+
+    for (const id of Array.from(sim.knownPhotoIds)) {
+      if (!activeIds.has(id)) {
+        sim.knownPhotoIds.delete(id);
+      }
+    }
   }, [photos]);
 
-  // Reset timeline simulation when replaying or starting fresh
+  // Reset timeline on replay or start
   useEffect(() => {
     const sim = simRef.current;
     sim.wishes = [];
     sim.floatingPhotos = [];
     sim.sparkles = [];
-    sim.wishIndex = 0;
-    sim.photoIndex = 0;
-    sim.lastWishSpawnTime = -10;
-    sim.lastPhotoSpawnTime = -10;
+    sim.wishCursor = 0;
+    sim.wishLaneCursor = 0;
+    sim.photoLaneCursor = 0;
+    sim.lastWishSpawnClock = -10;
+    sim.lastPhotoSpawnClock = -10;
     sim.burstTriggered = false;
-    sim.priorityPhotoQueue = [];
+    sim.lastShownPhotoId = null;
+    sim.photoDeck = shuffleArray(stateRef.current.photos);
     sim.knownPhotoIds = new Set(stateRef.current.photos.map((p) => p.id));
   }, [replayKey]);
 
@@ -232,22 +230,320 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const getLaneLayout = (w: number, h: number, photoCount: number) => {
+      const isMobile = w < 640;
+      const isTablet = w >= 640 && w < 1024;
+
+      const topSafe = isMobile ? 82 : 90;
+      const bottomSafe = h - (isMobile ? 40 : 46);
+      const availH = Math.max(240, bottomSafe - topSafe);
+
+      const wishH = isMobile ? 38 : 44;
+
+      if (photoCount === 0) {
+        const totalWishLanes = isMobile ? 5 : 6;
+        const laneH = availH / totalWishLanes;
+        const wishYs = Array.from(
+          { length: totalWishLanes },
+          (_, i) => topSafe + (i + 0.5) * laneH
+        );
+        return {
+          isMobile,
+          wishH,
+          wishYs,
+          photoYs: [] as number[],
+          cardW: 0,
+          cardH: 0,
+        };
+      }
+
+      // Large, clear Polaroid dimensions: 240-310px desktop, 175-215px mobile
+      const desiredCardW = isMobile
+        ? Math.min(212, Math.max(174, Math.round(w * 0.48)))
+        : isTablet
+        ? 236
+        : photoCount >= 36
+        ? 250
+        : 278;
+      const desiredCardH = Math.round(desiredCardW * (isMobile ? 0.9 : 0.86));
+
+      // Check if 2 large photo lanes + 3 wish rows fit cleanly with zero overlap
+      const minBandGap = isMobile ? 12 : 16;
+      const twoPhotoNeed = desiredCardH * 2 + wishH * 3 + minBandGap * 4;
+
+      if (availH >= twoPhotoNeed) {
+        const extra = availH - (desiredCardH * 2 + wishH * 3);
+        const gap = extra / 6;
+        const yWish0 = topSafe + gap + wishH / 2;
+        const yPhoto0 = topSafe + gap * 2 + wishH + desiredCardH / 2;
+        const yWish1 = topSafe + gap * 3 + wishH + desiredCardH + wishH / 2;
+        const yPhoto1 =
+          topSafe + gap * 4 + wishH * 2 + desiredCardH + desiredCardH / 2;
+        const yWish2 =
+          topSafe + gap * 5 + wishH * 2 + desiredCardH * 2 + wishH / 2;
+
+        return {
+          isMobile,
+          wishH,
+          wishYs: [yWish0, yWish1, yWish2],
+          photoYs: [yPhoto0, yPhoto1],
+          cardW: desiredCardW,
+          cardH: desiredCardH,
+        };
+      }
+
+      // Compact height fallback: 1 huge photo lane + 3 wish rows (never overlaps)
+      const clampedCardH = Math.min(
+        desiredCardH,
+        Math.max(138, availH - wishH * 3 - minBandGap * 4)
+      );
+      const clampedCardW = Math.round(clampedCardH / (isMobile ? 0.9 : 0.86));
+      const extra = Math.max(20, availH - (clampedCardH + wishH * 3));
+      const gap = extra / 5;
+
+      const yWish0 = topSafe + gap + wishH / 2;
+      const yWish1 = topSafe + gap * 2 + wishH + wishH / 2;
+      const yPhoto0 = topSafe + gap * 3 + wishH * 2 + clampedCardH / 2;
+      const yWish2 = topSafe + gap * 4 + wishH * 2 + clampedCardH + wishH / 2;
+
+      return {
+        isMobile,
+        wishH,
+        wishYs: [yWish0, yWish1, yWish2],
+        photoYs: [yPhoto0],
+        cardW: clampedCardW,
+        cardH: clampedCardH,
+      };
+    };
+
+    const getWishSpeed = (laneIdx: number, isMobile: boolean): number => {
+      const desktop = [64, 58, 68, 60, 66, 56];
+      const mobile = [52, 47, 55, 49, 53];
+      const list = isMobile ? mobile : desktop;
+      return list[laneIdx % list.length];
+    };
+
+    const getPhotoSpeed = (
+      laneIdx: number,
+      isMobile: boolean,
+      photoCount: number,
+      photoLaneCount: number
+    ): number => {
+      // Scale speed gently when 20-50+ photos are uploaded so ALL photos cycle cleanly within 55s
+      const base = isMobile ? 54 : 68;
+      if (photoCount <= 12) {
+        return base + (laneIdx % 2) * 5;
+      }
+      // Target showing all photos across 53 seconds with comfortable spacing
+      const cardEst = isMobile ? 195 : 265;
+      const gapEst = isMobile ? 42 : 68;
+      const pitch = cardEst + gapEst;
+      const neededRate = photoCount / 52 / Math.max(1, photoLaneCount);
+      const targetSpeed = Math.max(base, Math.min(isMobile ? 105 : 145, pitch * neededRate));
+      return targetSpeed + (laneIdx % 2) * 4;
+    };
+
+    const drawNextPhotoFromDeck = (): UploadedPhoto | null => {
+      const sim = simRef.current;
+      const allPhotos = stateRef.current.photos;
+      if (allPhotos.length === 0) return null;
+
+      if (sim.photoDeck.length === 0) {
+        const fresh = shuffleArray(allPhotos);
+        if (fresh.length > 1 && fresh[0].id === sim.lastShownPhotoId) {
+          const swapIdx = fresh.length - 1;
+          [fresh[0], fresh[swapIdx]] = [fresh[swapIdx], fresh[0]];
+        }
+        sim.photoDeck = fresh;
+      }
+
+      const next = sim.photoDeck.shift() || null;
+      if (next) sim.lastShownPhotoId = next.id;
+      return next;
+    };
+
+    const trySpawnWish = (nowElapsed: number) => {
+      const sim = simRef.current;
+      const w = sim.width;
+      const h = sim.height;
+      const { isMobile, wishH, wishYs } = getLaneLayout(
+        w,
+        h,
+        stateRef.current.photos.length
+      );
+
+      const wish = CORE_WISHES[sim.wishCursor % CORE_WISHES.length];
+      const fontSize = isMobile ? 15 : w < 1024 ? 18 : 20;
+      const padX = isMobile ? 18 : 24;
+
+      ctx.save();
+      ctx.font =
+        wish.style === 'script'
+          ? `400 ${fontSize + 1}px 'Pacifico', cursive`
+          : `600 ${fontSize}px 'Playfair Display', Georgia, serif`;
+      const textWidth = ctx.measureText(wish.text).width;
+      ctx.restore();
+
+      const cardW = Math.ceil(textWidth + padX * 2 + 16);
+      const minGap = isMobile ? 64 : 115;
+
+      let chosenLane: number | null = null;
+      for (let attempt = 0; attempt < wishYs.length; attempt++) {
+        const candidate =
+          (sim.wishLaneCursor + attempt) % wishYs.length;
+
+        let maxRightEdge = -Infinity;
+        for (const fw of sim.wishes) {
+          if (fw.laneIndex === candidate) {
+            maxRightEdge = Math.max(maxRightEdge, fw.x + fw.width);
+          }
+        }
+
+        if (maxRightEdge < w - minGap) {
+          chosenLane = candidate;
+          break;
+        }
+      }
+
+      if (chosenLane === null) return false;
+
+      sim.wishCursor += 1;
+      sim.wishLaneCursor = (chosenLane + 1) % wishYs.length;
+
+      sim.wishes.push({
+        id: sim.nextEntityId++,
+        laneIndex: chosenLane,
+        wish,
+        x: w + 16,
+        y: wishYs[chosenLane],
+        width: cardW,
+        height: wishH,
+        speedX: getWishSpeed(chosenLane, isMobile),
+        opacity: 0,
+        fontSize,
+      });
+      sim.lastWishSpawnClock = nowElapsed;
+      return true;
+    };
+
+    const trySpawnPhoto = (nowElapsed: number) => {
+      const sim = simRef.current;
+      const photoCount = stateRef.current.photos.length;
+      if (photoCount === 0) return false;
+
+      const w = sim.width;
+      const h = sim.height;
+      const { isMobile, photoYs, cardW, cardH } = getLaneLayout(
+        w,
+        h,
+        photoCount
+      );
+      if (photoYs.length === 0) return false;
+
+      const minGap =
+        photoCount >= 30
+          ? isMobile
+            ? 34
+            : 54
+          : isMobile
+          ? 52
+          : 92;
+
+      let chosenLane: number | null = null;
+      for (let attempt = 0; attempt < photoYs.length; attempt++) {
+        const candidate = (sim.photoLaneCursor + attempt) % photoYs.length;
+        let maxRightEdge = -Infinity;
+        for (const fp of sim.floatingPhotos) {
+          if (fp.laneIndex === candidate) {
+            maxRightEdge = Math.max(maxRightEdge, fp.x + fp.cardW);
+          }
+        }
+        if (maxRightEdge < w - minGap) {
+          chosenLane = candidate;
+          break;
+        }
+      }
+
+      if (chosenLane === null) return false;
+
+      const photo = drawNextPhotoFromDeck();
+      if (!photo) return false;
+
+      sim.photoLaneCursor = (chosenLane + 1) % photoYs.length;
+
+      const tiltSign = sim.nextEntityId % 2 === 0 ? 1 : -1;
+      sim.floatingPhotos.push({
+        id: sim.nextEntityId++,
+        laneIndex: chosenLane,
+        photo,
+        x: w + 24,
+        y: photoYs[chosenLane],
+        cardW,
+        cardH,
+        speedX: getPhotoSpeed(
+          chosenLane,
+          isMobile,
+          photoCount,
+          photoYs.length
+        ),
+        rotation: tiltSign * 0.032,
+        opacity: 0,
+      });
+      sim.lastPhotoSpawnClock = nowElapsed;
+      return true;
+    };
+
+    const triggerFinaleBurst = () => {
+      const sim = simRef.current;
+      const cx = sim.width / 2;
+      const cy = sim.height / 2;
+      const count = sim.width < 640 ? 64 : 110;
+
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.3;
+        const speed = 45 + Math.random() * 190;
+        sim.sparkles.push({
+          x: cx + (Math.random() - 0.5) * 60,
+          y: cy + (Math.random() - 0.5) * 40,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 20,
+          radius: 1.5 + Math.random() * 3.2,
+          color: SPARKLE_COLORS[i % SPARKLE_COLORS.length],
+          life: 0,
+          maxLife: 2.2 + Math.random() * 2.4,
+        });
+      }
+    };
+
     const initParticles = (w: number, h: number) => {
       const sim = simRef.current;
       const snowCount = w < 640 ? 68 : 115;
       sim.snow = Array.from({ length: snowCount }, (_, idx) => {
         const layer = (idx % 3) as 0 | 1 | 2;
         const radius =
-          layer === 0 ? 1.1 + Math.random() * 1.2 : layer === 1 ? 1.8 + Math.random() * 1.6 : 2.8 + Math.random() * 2.2;
+          layer === 0
+            ? 1.1 + Math.random() * 1.2
+            : layer === 1
+            ? 1.8 + Math.random() * 1.6
+            : 2.8 + Math.random() * 2.2;
         const speedY =
-          layer === 0 ? 16 + Math.random() * 12 : layer === 1 ? 26 + Math.random() * 16 : 36 + Math.random() * 20;
+          layer === 0
+            ? 16 + Math.random() * 12
+            : layer === 1
+            ? 26 + Math.random() * 16
+            : 36 + Math.random() * 20;
         return {
           x: Math.random() * w,
           y: Math.random() * h,
           radius,
           speedY,
           speedX: (Math.random() - 0.5) * 8,
-          opacity: layer === 0 ? 0.35 + Math.random() * 0.25 : layer === 1 ? 0.5 + Math.random() * 0.3 : 0.25 + Math.random() * 0.35,
+          opacity:
+            layer === 0
+              ? 0.35 + Math.random() * 0.25
+              : layer === 1
+              ? 0.5 + Math.random() * 0.3
+              : 0.25 + Math.random() * 0.35,
           swayPhase: Math.random() * Math.PI * 2,
           swaySpeed: 0.6 + Math.random() * 0.8,
           layer,
@@ -281,7 +577,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       if (!hadInit) {
         initParticles(w, h);
       } else {
-        // Keep particles inside resized bounds
         for (const s of simRef.current.snow) {
           if (s.x > w) s.x = Math.random() * w;
           if (s.y > h) s.y = Math.random() * h;
@@ -290,201 +585,29 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
           if (st.x > w) st.x = Math.random() * w;
           if (st.y > h * 0.72) st.y = 48 + Math.random() * (h * 0.65);
         }
+        // Re-align active lane Y positions cleanly on resize
+        const layout = getLaneLayout(
+          w,
+          h,
+          stateRef.current.photos.length
+        );
+        for (const fw of simRef.current.wishes) {
+          fw.y = layout.wishYs[fw.laneIndex % layout.wishYs.length];
+        }
+        if (layout.photoYs.length > 0) {
+          for (const fp of simRef.current.floatingPhotos) {
+            fp.y = layout.photoYs[fp.laneIndex % layout.photoYs.length];
+            fp.cardW = layout.cardW;
+            fp.cardH = layout.cardH;
+          }
+        }
       }
     };
 
     handleResize();
     window.addEventListener('resize', handleResize);
 
-    const hasCollision = (
-      x: number,
-      y: number,
-      w: number,
-      h: number,
-      paddingX: number,
-      paddingY: number
-    ): boolean => {
-      const sim = simRef.current;
-      const checkBox = (bx: number, by: number, bw: number, bh: number) => {
-        const horizOverlap = Math.abs(x - bx) < (w + bw) / 2 + paddingX;
-        const vertOverlap =
-          y < by + bh + paddingY && y + h + paddingY > by;
-        return horizOverlap && vertOverlap;
-      };
-
-      for (const fw of sim.wishes) {
-        if (checkBox(fw.x, fw.y, fw.width, fw.height)) return true;
-      }
-      for (const fp of sim.floatingPhotos) {
-        if (checkBox(fp.x, fp.y, fp.cardW, fp.cardH)) return true;
-      }
-      return false;
-    };
-
-    const spawnWish = (nowElapsed: number) => {
-      const sim = simRef.current;
-      const w = sim.width;
-      const h = sim.height;
-      const isMobile = w < 640;
-
-      const wish = CORE_WISHES[sim.wishIndex % CORE_WISHES.length];
-      sim.wishIndex += 1;
-
-      const fontSize = isMobile ? 16 : w < 1024 ? 19 : 21;
-      const lineHeight = Math.round(fontSize * 1.48);
-      const maxCardW = isMobile ? Math.min(w - 36, 330) : Math.min(440, w * 0.42);
-      const padX = isMobile ? 22 : 28;
-      const padY = isMobile ? 16 : 20;
-
-      ctx.save();
-      ctx.font =
-        wish.style === 'script'
-          ? `400 ${fontSize + 1}px 'Pacifico', cursive`
-          : `600 ${fontSize}px 'Playfair Display', Georgia, serif`;
-      const lines = wrapLines(ctx, wish.text, maxCardW - padX * 2);
-      let maxLineW = 0;
-      for (const line of lines) {
-        maxLineW = Math.max(maxLineW, ctx.measureText(line).width);
-      }
-      ctx.restore();
-
-      const cardW = Math.max(isMobile ? 240 : 290, Math.min(maxCardW, maxLineW + padX * 2));
-      const cardH = lines.length * lineHeight + padY * 2 + 10;
-
-      const marginX = cardW / 2 + (isMobile ? 14 : 36);
-      const usableW = Math.max(20, w - marginX * 2);
-
-      // Prefer non-overlapping lanes
-      const candidateFractions = isMobile
-        ? [0.5, 0.35, 0.65, 0.25, 0.75]
-        : [0.24, 0.76, 0.5, 0.34, 0.66, 0.18, 0.82];
-
-      let chosenX = marginX + usableW * 0.5;
-      const spawnY = h - 78;
-
-      let foundCleanSlot = false;
-      for (let attempt = 0; attempt < candidateFractions.length; attempt++) {
-        const frac =
-          candidateFractions[(sim.wishIndex + attempt) % candidateFractions.length];
-        const jitter = (Math.random() - 0.5) * (isMobile ? 24 : 55);
-        const testX = Math.max(marginX, Math.min(w - marginX, marginX + usableW * frac + jitter));
-        if (!hasCollision(testX, spawnY, cardW, cardH, isMobile ? 10 : 22, 26)) {
-          chosenX = testX;
-          foundCleanSlot = true;
-          break;
-        }
-      }
-
-      if (!foundCleanSlot && sim.wishes.length >= (isMobile ? 2 : 4)) {
-        return; // Wait briefly so cards never stack on top of each other
-      }
-
-      const baseSpeed = isMobile ? 21 : 25;
-      sim.wishes.push({
-        id: sim.nextEntityId++,
-        wish,
-        lines,
-        x: chosenX,
-        y: spawnY,
-        width: cardW,
-        height: cardH,
-        speedY: baseSpeed + Math.random() * 5,
-        swayPhase: Math.random() * Math.PI * 2,
-        swayAmp: isMobile ? 6 : 12,
-        opacity: 0,
-        fontSize,
-        lineHeight,
-      });
-      sim.lastWishSpawnTime = nowElapsed;
-    };
-
-    const spawnPhoto = (nowElapsed: number) => {
-      const sim = simRef.current;
-      const { photos: currentPhotos } = stateRef.current;
-      if (currentPhotos.length === 0) return;
-
-      const photo =
-        sim.priorityPhotoQueue.length > 0
-          ? sim.priorityPhotoQueue.shift()!
-          : currentPhotos[sim.photoIndex % currentPhotos.length];
-      sim.photoIndex += 1;
-
-      const w = sim.width;
-      const h = sim.height;
-      const isMobile = w < 640;
-
-      const cardW = isMobile ? 138 : w < 1024 ? 172 : 196;
-      const cardH = Math.round(cardW * 1.22);
-
-      const marginX = cardW / 2 + (isMobile ? 14 : 34);
-      const usableW = Math.max(20, w - marginX * 2);
-      const spawnY = h - 70;
-
-      // Side-biased lanes so photos drift gracefully alongside wishes
-      const lanes = isMobile ? [0.24, 0.76, 0.5] : [0.15, 0.85, 0.36, 0.64, 0.5];
-      let chosenX = marginX + usableW * lanes[sim.photoIndex % lanes.length];
-      let found = false;
-
-      for (let i = 0; i < lanes.length; i++) {
-        const frac = lanes[(sim.photoIndex + i) % lanes.length];
-        const testX = Math.max(
-          marginX,
-          Math.min(w - marginX, marginX + usableW * frac + (Math.random() - 0.5) * 32)
-        );
-        if (!hasCollision(testX, spawnY, cardW, cardH, 16, 24)) {
-          chosenX = testX;
-          found = true;
-          break;
-        }
-      }
-
-      if (!found && sim.floatingPhotos.length >= (isMobile ? 1 : 3)) {
-        return;
-      }
-
-      sim.floatingPhotos.push({
-        id: sim.nextEntityId++,
-        photo,
-        x: chosenX,
-        y: spawnY,
-        cardW,
-        cardH,
-        speedY: (isMobile ? 19 : 23) + Math.random() * 4,
-        rotation: (Math.random() - 0.5) * 0.17,
-        swayPhase: Math.random() * Math.PI * 2,
-        swayAmp: isMobile ? 7 : 13,
-        opacity: 0,
-      });
-      sim.lastPhotoSpawnTime = nowElapsed;
-    };
-
-    const triggerFinaleBurst = () => {
-      const sim = simRef.current;
-      const cx = sim.width / 2;
-      const cy = sim.height / 2;
-      const count = sim.width < 640 ? 64 : 110;
-
-      for (let i = 0; i < count; i++) {
-        const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.3;
-        const speed = 45 + Math.random() * 190;
-        sim.sparkles.push({
-          x: cx + (Math.random() - 0.5) * 60,
-          y: cy + (Math.random() - 0.5) * 40,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 20,
-          radius: 1.5 + Math.random() * 3.2,
-          color: SPARKLE_COLORS[i % SPARKLE_COLORS.length],
-          life: 0,
-          maxLife: 2.2 + Math.random() * 2.4,
-        });
-      }
-    };
-
-    let lastTimestamp = performance.now();
-    let rafId = 0;
-
     const drawBackground = (w: number, h: number, clock: number) => {
-      // Deep winter night gradient (#071324 -> #0d2542 -> #163a5f)
       const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
       bgGrad.addColorStop(0, '#071324');
       bgGrad.addColorStop(0.52, '#0d2542');
@@ -492,7 +615,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle warm atmospheric winter glow near horizon
       const glow = ctx.createRadialGradient(
         w * 0.5,
         h * 0.88,
@@ -507,36 +629,34 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       ctx.fillStyle = glow;
       ctx.fillRect(0, 0, w, h);
 
-      // Background twinkling stars
       for (const st of simRef.current.stars) {
-        const alpha = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(clock * st.speed + st.phase));
+        const alpha =
+          0.25 + 0.55 * (0.5 + 0.5 * Math.sin(clock * st.speed + st.phase));
         ctx.fillStyle = `rgba(255, 250, 230, ${alpha.toFixed(3)})`;
         ctx.beginPath();
         ctx.arc(st.x, st.y, st.radius, 0, Math.PI * 2);
         ctx.fill();
       }
 
-      // Soft distant snow hills & pine ridge at bottom edge
       ctx.save();
       ctx.fillStyle = 'rgba(6, 17, 33, 0.58)';
       ctx.beginPath();
       ctx.moveTo(0, h);
-      ctx.lineTo(0, h - 42);
-      ctx.quadraticCurveTo(w * 0.22, h - 78, w * 0.48, h - 46);
-      ctx.quadraticCurveTo(w * 0.76, h - 18, w, h - 56);
+      ctx.lineTo(0, h - 38);
+      ctx.quadraticCurveTo(w * 0.22, h - 70, w * 0.48, h - 42);
+      ctx.quadraticCurveTo(w * 0.76, h - 16, w, h - 50);
       ctx.lineTo(w, h);
       ctx.closePath();
       ctx.fill();
 
-      // Subtle pine tree silhouettes along bottom ridge
       const treeSpacing = w < 640 ? 52 : 68;
       const treeCount = Math.ceil(w / treeSpacing) + 1;
       ctx.fillStyle = 'rgba(8, 25, 44, 0.72)';
       for (let i = 0; i < treeCount; i++) {
         const tx = i * treeSpacing + (i % 2 === 0 ? 12 : -8);
-        const th = 26 + ((i * 19) % 26);
+        const th = 22 + ((i * 19) % 24);
         const tw = th * 0.55;
-        const baseY = h - 22;
+        const baseY = h - 18;
         ctx.beginPath();
         ctx.moveTo(tx, baseY - th);
         ctx.lineTo(tx - tw / 2, baseY);
@@ -553,7 +673,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       const baseTop = 10;
       const sag = w < 640 ? 20 : 28;
 
-      // Garlands wire
       ctx.save();
       ctx.strokeStyle = 'rgba(203, 213, 225, 0.25)';
       ctx.lineWidth = 1.4;
@@ -567,7 +686,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       }
       ctx.stroke();
 
-      // Bulbs along the wire
       const bulbsPerGarland = w < 640 ? 6 : 8;
       let bulbIdx = 0;
       for (let g = 0; g < garlands; g++) {
@@ -588,8 +706,14 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
           const twinkle =
             0.48 + 0.52 * (0.5 + 0.5 * Math.sin(clock * 2.2 + bulbIdx * 1.15));
 
-          // Soft outer light halo
-          const halo = ctx.createRadialGradient(bx, by + 4, 1, bx, by + 4, 18 + twinkle * 8);
+          const halo = ctx.createRadialGradient(
+            bx,
+            by + 4,
+            1,
+            bx,
+            by + 4,
+            18 + twinkle * 8
+          );
           halo.addColorStop(0, color);
           halo.addColorStop(0.28, `${color}66`);
           halo.addColorStop(1, 'rgba(0,0,0,0)');
@@ -599,7 +723,6 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
           ctx.arc(bx, by + 4, 24, 0, Math.PI * 2);
           ctx.fill();
 
-          // Bulb socket & core
           ctx.globalAlpha = 0.85;
           ctx.fillStyle = '#334155';
           ctx.fillRect(bx - 1.5, by - 1, 3, 4);
@@ -626,87 +749,96 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       }
     };
 
-    const drawFloatingPhoto = (fp: FloatingPhoto, clock: number) => {
-      const swayX = Math.sin(clock * 0.7 + fp.swayPhase) * fp.swayAmp;
-      const cx = fp.x + swayX;
-      const cy = fp.y + fp.cardH / 2;
-      const tilt = fp.rotation + Math.sin(clock * 0.45 + fp.swayPhase) * 0.025;
+    const drawLanePhoto = (fp: LanePhoto) => {
+      const cx = fp.x + fp.cardW / 2;
+      const cy = fp.y;
 
       ctx.save();
       ctx.globalAlpha = fp.opacity;
       ctx.translate(cx, cy);
-      ctx.rotate(tilt);
+      ctx.rotate(fp.rotation);
 
       const hw = fp.cardW / 2;
       const hh = fp.cardH / 2;
-      const pad = Math.round(fp.cardW * 0.075);
-      const bottomCaptionH = Math.round(fp.cardW * 0.22);
+      const pad = Math.round(fp.cardW * 0.055);
+      const bottomCaptionH = Math.round(fp.cardW * 0.16);
 
-      // Soft shadow
-      ctx.shadowColor = 'rgba(3, 9, 20, 0.55)';
+      // Soft depth shadow
+      ctx.shadowColor = 'rgba(2, 8, 20, 0.58)';
       ctx.shadowBlur = 22;
-      ctx.shadowOffsetY = 10;
+      ctx.shadowOffsetY = 9;
 
-      // Cream Polaroid frame
-      ctx.fillStyle = '#fbf7ef';
-      roundRectPath(ctx, -hw, -hh, fp.cardW, fp.cardH, 8);
+      // Crisp warm Polaroid card
+      ctx.fillStyle = '#fcf9f2';
+      roundRectPath(ctx, -hw, -hh, fp.cardW, fp.cardH, 10);
       ctx.fill();
 
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
 
-      // Subtle inner gold hairline
-      ctx.strokeStyle = 'rgba(212, 168, 79, 0.35)';
-      ctx.lineWidth = 1;
-      roundRectPath(ctx, -hw, -hh, fp.cardW, fp.cardH, 8);
+      // Delicate gold accent border
+      ctx.strokeStyle = 'rgba(229, 185, 86, 0.55)';
+      ctx.lineWidth = 1.5;
+      roundRectPath(ctx, -hw, -hh, fp.cardW, fp.cardH, 10);
       ctx.stroke();
 
-      // Photo area (object-cover crop)
+      // Photo frame (object-fit: cover crop)
       const imgX = -hw + pad;
       const imgY = -hh + pad;
       const imgW = fp.cardW - pad * 2;
       const imgH = fp.cardH - pad - bottomCaptionH;
 
       ctx.save();
-      roundRectPath(ctx, imgX, imgY, imgW, imgH, 4);
+      roundRectPath(ctx, imgX, imgY, imgW, imgH, 5);
       ctx.clip();
 
-      const img = fp.photo.imgElement;
-      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        const imgAspect = img.naturalWidth / img.naturalHeight;
+      const src = fp.photo.renderSource;
+      const srcW =
+        src instanceof HTMLImageElement ? src.naturalWidth : src.width;
+      const srcH =
+        src instanceof HTMLImageElement ? src.naturalHeight : src.height;
+
+      if (src && srcW > 0 && srcH > 0) {
+        const imgAspect = srcW / srcH;
         const boxAspect = imgW / imgH;
         let sx = 0;
         let sy = 0;
-        let sw = img.naturalWidth;
-        let sh = img.naturalHeight;
+        let sw = srcW;
+        let sh = srcH;
 
         if (imgAspect > boxAspect) {
-          sw = img.naturalHeight * boxAspect;
-          sx = (img.naturalWidth - sw) / 2;
+          sw = srcH * boxAspect;
+          sx = (srcW - sw) / 2;
         } else {
-          sh = img.naturalWidth / boxAspect;
-          sy = (img.naturalHeight - sh) / 2;
+          sh = srcW / boxAspect;
+          sy = (srcH - sh) / 2;
         }
-        ctx.drawImage(img, sx, sy, sw, sh, imgX, imgY, imgW, imgH);
+        ctx.drawImage(src, sx, sy, sw, sh, imgX, imgY, imgW, imgH);
       } else {
         ctx.fillStyle = '#1e3a5f';
         ctx.fillRect(imgX, imgY, imgW, imgH);
       }
       ctx.restore();
 
-      // Subtle festive corner pin
+      // Subtle inner border around photo cutout
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.08)';
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, imgX, imgY, imgW, imgH, 5);
+      ctx.stroke();
+
+      // Subtle red/gold festive pin at top
       ctx.fillStyle = '#d94848';
       ctx.beginPath();
-      ctx.arc(0, -hh + 6, 3.5, 0, Math.PI * 2);
+      ctx.arc(0, -hh + 7, 3.6, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#fde68a';
       ctx.beginPath();
-      ctx.arc(-1, -hh + 5, 1.2, 0, Math.PI * 2);
+      ctx.arc(-1, -hh + 6, 1.2, 0, Math.PI * 2);
       ctx.fill();
 
-      // Handwritten Polaroid caption
-      ctx.fillStyle = '#334155';
-      ctx.font = `400 ${fp.cardW < 150 ? 12 : 14}px 'Pacifico', cursive`;
+      // Clean Polaroid caption
+      ctx.fillStyle = '#1e293b';
+      ctx.font = `400 ${fp.cardW < 200 ? 13 : 16}px 'Pacifico', cursive`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(fp.photo.caption, 0, hh - bottomCaptionH / 2 + 1, imgW);
@@ -714,73 +846,55 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       ctx.restore();
     };
 
-    const drawFloatingWish = (fw: FloatingWish, clock: number) => {
-      const swayX = Math.sin(clock * 0.65 + fw.swayPhase) * fw.swayAmp;
-      const cx = fw.x + swayX;
-      const left = cx - fw.width / 2;
-      const top = fw.y;
+    const drawLaneWish = (fw: LaneWish) => {
       const style = ACCENT_STYLES[fw.wish.accent];
+      const top = fw.y - fw.height / 2;
+      const left = fw.x;
 
       ctx.save();
       ctx.globalAlpha = fw.opacity;
 
-      // Soft ambient lantern glow behind card
       const aura = ctx.createRadialGradient(
-        cx,
-        top + fw.height / 2,
-        12,
-        cx,
-        top + fw.height / 2,
-        fw.width * 0.72
+        left + fw.width / 2,
+        fw.y,
+        10,
+        left + fw.width / 2,
+        fw.y,
+        Math.min(fw.width * 0.55, 260)
       );
       aura.addColorStop(0, style.glow);
       aura.addColorStop(1, 'rgba(7, 19, 36, 0)');
       ctx.fillStyle = aura;
-      ctx.fillRect(
-        left - 40,
-        top - 30,
-        fw.width + 80,
-        fw.height + 60
-      );
+      ctx.fillRect(left - 24, top - 16, fw.width + 48, fw.height + 32);
 
-      // Deep winter glass lantern card
-      ctx.shadowColor = 'rgba(3, 10, 22, 0.5)';
-      ctx.shadowBlur = 18;
-      ctx.shadowOffsetY = 6;
-      ctx.fillStyle = 'rgba(9, 25, 48, 0.78)';
-      roundRectPath(ctx, left, top, fw.width, fw.height, 16);
+      ctx.shadowColor = 'rgba(3, 10, 22, 0.45)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 4;
+      ctx.fillStyle = 'rgba(9, 25, 48, 0.8)';
+      roundRectPath(ctx, left, top, fw.width, fw.height, 999);
       ctx.fill();
 
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
 
-      // Delicate glowing border
       ctx.strokeStyle = style.border;
-      ctx.lineWidth = 1.25;
-      roundRectPath(ctx, left, top, fw.width, fw.height, 16);
+      ctx.lineWidth = 1.15;
+      roundRectPath(ctx, left, top, fw.width, fw.height, 999);
       ctx.stroke();
 
-      // Subtle top golden star/dash ornament
-      ctx.fillStyle = style.ornament;
+      ctx.fillStyle = style.dot;
       ctx.beginPath();
-      ctx.arc(cx, top + 11, 2.2, 0, Math.PI * 2);
+      ctx.arc(left + 15, fw.y, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
-      // Wish text
       ctx.fillStyle = '#fffdf7';
       ctx.font =
         fw.wish.style === 'script'
           ? `400 ${fw.fontSize + 1}px 'Pacifico', cursive`
           : `600 ${fw.fontSize}px 'Playfair Display', Georgia, serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-
-      const totalTextH = fw.lines.length * fw.lineHeight;
-      const startTextY = top + (fw.height - totalTextH) / 2 + 4;
-
-      for (let i = 0; i < fw.lines.length; i++) {
-        ctx.fillText(fw.lines[i], cx, startTextY + i * fw.lineHeight);
-      }
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(fw.wish.text, left + 26, fw.y + 0.5);
 
       ctx.restore();
     };
@@ -801,19 +915,24 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
       }
     };
 
+    let lastTimestamp = performance.now();
+    let rafId = 0;
+
     const tick = (now: number) => {
       const rawDt = Math.min(0.05, Math.max(0, (now - lastTimestamp) / 1000));
       lastTimestamp = now;
 
-      const { phase: curPhase, elapsed: curElapsed, isPaused: curPaused, photos: curPhotos } =
-        stateRef.current;
+      const {
+        phase: curPhase,
+        elapsed: curElapsed,
+        isPaused: curPaused,
+        photos: curPhotos,
+      } = stateRef.current;
       const sim = simRef.current;
 
-      // Freeze motion cleanly when paused during the show
       const activeDt = curPhase === 'playing' && curPaused ? 0 : rawDt;
       sim.animClock += activeDt;
 
-      // Deceleration factor between 55s and 60s
       let driftSpeedMultiplier = 1;
       let finaleFadeMultiplier = 1;
       if (curPhase === 'playing' && curElapsed >= 55) {
@@ -822,11 +941,15 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
         finaleFadeMultiplier = Math.max(0, 1 - finaleProgress * 1.15);
       }
 
-      // Update snow
+      // Snowfall
       for (const s of sim.snow) {
-        s.y += s.speedY * activeDt * (curPhase === 'playing' && curElapsed >= 55 ? 0.65 : 1);
+        s.y +=
+          s.speedY *
+          activeDt *
+          (curPhase === 'playing' && curElapsed >= 55 ? 0.65 : 1);
         s.x +=
-          (s.speedX + Math.sin(sim.animClock * s.swaySpeed + s.swayPhase) * 10) *
+          (s.speedX +
+            Math.sin(sim.animClock * s.swaySpeed + s.swayPhase) * 10) *
           activeDt;
         if (s.y > sim.height + 10) {
           s.y = -10;
@@ -836,40 +959,42 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
         if (s.x < -12) s.x = sim.width + 12;
       }
 
-      // Spawning & updating floating wishes and photos during 0s - 55s
+      // Spawning wishes & large Polaroid photos in non-overlapping lanes (0s - 55s)
       if (curPhase === 'playing' && !curPaused) {
-        if (curElapsed < 54.2) {
-          const wishInterval = sim.width < 640 ? 4.3 : 3.5;
+        if (curElapsed < 54.0) {
+          const isMobile = sim.width < 640;
+          const wishInterval = isMobile ? 2.0 : 1.6;
           if (
             sim.wishes.length === 0 ||
-            curElapsed - sim.lastWishSpawnTime >= wishInterval
+            curElapsed - sim.lastWishSpawnClock >= wishInterval
           ) {
-            spawnWish(curElapsed);
+            trySpawnWish(curElapsed);
           }
 
           if (curPhotos.length > 0) {
-            const photoInterval = sim.width < 640 ? 5.6 : 4.2;
-            const initialPhotoDelay = 0.7;
+            // Dynamic photo spawn cadence so 20-50+ photos all rotate onto screen smoothly
+            const targetInterval =
+              curPhotos.length > 20
+                ? Math.max(0.75, Math.min(1.6, 46 / curPhotos.length))
+                : isMobile
+                ? 2.8
+                : 2.2;
+
             if (
-              curElapsed >= initialPhotoDelay &&
+              curElapsed >= 0.35 &&
               (sim.floatingPhotos.length === 0 ||
-                sim.priorityPhotoQueue.length > 0 ||
-                curElapsed - sim.lastPhotoSpawnTime >= photoInterval)
+                curElapsed - sim.lastPhotoSpawnClock >= targetInterval)
             ) {
-              if (curElapsed - sim.lastPhotoSpawnTime >= 1.8 || sim.floatingPhotos.length === 0) {
-                spawnPhoto(curElapsed);
-              }
+              trySpawnPhoto(curElapsed);
             }
           }
         }
 
-        // Trigger finale burst at 55s
         if (curElapsed >= 55 && !sim.burstTriggered) {
           sim.burstTriggered = true;
           triggerFinaleBurst();
         }
 
-        // Subtle ongoing ambient sparkles during finale (55s - 60s)
         if (curElapsed >= 55 && Math.random() < 0.25) {
           sim.sparkles.push({
             x: sim.width * (0.2 + Math.random() * 0.6),
@@ -877,46 +1002,51 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
             vx: (Math.random() - 0.5) * 24,
             vy: -14 - Math.random() * 24,
             radius: 1.2 + Math.random() * 2.1,
-            color: SPARKLE_COLORS[Math.floor(Math.random() * SPARKLE_COLORS.length)],
+            color:
+              SPARKLE_COLORS[Math.floor(Math.random() * SPARKLE_COLORS.length)],
             life: 0,
             maxLife: 1.4 + Math.random() * 1.4,
           });
         }
       }
 
-      // Update floating photos
-      const topCutoff = 54;
-      for (let i = sim.floatingPhotos.length - 1; i >= 0; i--) {
-        const fp = sim.floatingPhotos[i];
-        fp.y -= fp.speedY * driftSpeedMultiplier * activeDt;
-
-        // Smooth fade in from bottom & fade out near top fairy lights
-        const bottomFade = Math.min(1, (sim.height - 60 - fp.y) / 90);
-        const topFade = Math.min(1, (fp.y - topCutoff) / 110);
-        fp.opacity =
-          Math.max(0, Math.min(1, bottomFade, topFade)) * finaleFadeMultiplier;
-
-        if (fp.y + fp.cardH < topCutoff - 20 || (finaleFadeMultiplier <= 0.01 && fp.opacity <= 0.01)) {
-          sim.floatingPhotos.splice(i, 1);
-        }
-      }
-
-      // Update floating wishes
+      // Move wishes horizontally
       for (let i = sim.wishes.length - 1; i >= 0; i--) {
         const fw = sim.wishes[i];
-        fw.y -= fw.speedY * driftSpeedMultiplier * activeDt;
+        fw.x -= fw.speedX * driftSpeedMultiplier * activeDt;
 
-        const bottomFade = Math.min(1, (sim.height - 65 - fw.y) / 85);
-        const topFade = Math.min(1, (fw.y - topCutoff) / 110);
+        const enterFade = Math.min(1, (sim.width - fw.x + 20) / 90);
+        const exitFade = Math.min(1, (fw.x + fw.width) / 90);
         fw.opacity =
-          Math.max(0, Math.min(1, bottomFade, topFade)) * finaleFadeMultiplier;
+          Math.max(0, Math.min(1, enterFade, exitFade)) * finaleFadeMultiplier;
 
-        if (fw.y + fw.height < topCutoff - 20 || (finaleFadeMultiplier <= 0.01 && fw.opacity <= 0.01)) {
+        if (
+          fw.x + fw.width < -30 ||
+          (finaleFadeMultiplier <= 0.01 && fw.opacity <= 0.01)
+        ) {
           sim.wishes.splice(i, 1);
         }
       }
 
-      // Update finale sparkles
+      // Move large Polaroids horizontally in dedicated lanes
+      for (let i = sim.floatingPhotos.length - 1; i >= 0; i--) {
+        const fp = sim.floatingPhotos[i];
+        fp.x -= fp.speedX * driftSpeedMultiplier * activeDt;
+
+        const enterFade = Math.min(1, (sim.width - fp.x + 24) / 90);
+        const exitFade = Math.min(1, (fp.x + fp.cardW) / 90);
+        fp.opacity =
+          Math.max(0, Math.min(1, enterFade, exitFade)) * finaleFadeMultiplier;
+
+        if (
+          fp.x + fp.cardW < -30 ||
+          (finaleFadeMultiplier <= 0.01 && fp.opacity <= 0.01)
+        ) {
+          sim.floatingPhotos.splice(i, 1);
+        }
+      }
+
+      // Sparkles
       for (let i = sim.sparkles.length - 1; i >= 0; i--) {
         const sp = sim.sparkles[i];
         sp.life += activeDt;
@@ -929,17 +1059,17 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
         }
       }
 
-      // Render frame
+      // Render layers
       drawBackground(sim.width, sim.height, sim.animClock);
       drawSnowLayer(0);
       drawSnowLayer(1);
 
       if (curPhase === 'playing') {
         for (const fp of sim.floatingPhotos) {
-          drawFloatingPhoto(fp, sim.animClock);
+          drawLanePhoto(fp);
         }
         for (const fw of sim.wishes) {
-          drawFloatingWish(fw, sim.animClock);
+          drawLaneWish(fw);
         }
         drawSparkles();
       }
@@ -961,7 +1091,7 @@ export const ChristmasCanvas: React.FC<ChristmasCanvasProps> = ({
   return (
     <canvas
       ref={canvasRef}
-      className="fixed inset-0 w-full h-full pointer-events-none select-none"
+      className="fixed inset-0 h-full w-full pointer-events-none select-none"
       aria-hidden="true"
     />
   );

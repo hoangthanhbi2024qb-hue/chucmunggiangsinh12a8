@@ -1,13 +1,90 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
+import {
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { ChristmasMusicBox } from './audio/musicBox';
 import { ChristmasCanvas } from './components/ChristmasCanvas';
-import { ControlBar } from './components/ControlBar';
 import { FinaleOverlay } from './components/FinaleOverlay';
 import { StartScreen } from './components/StartScreen';
 import { POLAROID_CAPTIONS, UploadedPhoto } from './data/wishes';
 
 const SHOW_DURATION = 60;
+
+async function processPhotoFile(
+  file: File,
+  captionIndex: number
+): Promise<UploadedPhoto | null> {
+  const objectUrl = URL.createObjectURL(file);
+
+  const loadImg = (src: string): Promise<HTMLImageElement> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('Image load failed'));
+      img.src = src;
+    });
+
+  try {
+    let img: HTMLImageElement;
+    try {
+      img = await loadImg(objectUrl);
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!srcW || !srcH) return null;
+
+    // Pre-scale to max 580px for crisp 2x Polaroid rendering & tiny RAM footprint (50+ photos)
+    const maxDim = 580;
+    const scale = Math.min(1, maxDim / Math.max(srcW, srcH));
+    const targetW = Math.max(1, Math.round(srcW * scale));
+    const targetH = Math.max(1, Math.round(srcH * scale));
+
+    const offscreen = document.createElement('canvas');
+    offscreen.width = targetW;
+    offscreen.height = targetH;
+    const octx = offscreen.getContext('2d');
+    if (octx) {
+      octx.imageSmoothingEnabled = true;
+      octx.imageSmoothingQuality = 'high';
+      octx.drawImage(img, 0, 0, targetW, targetH);
+    }
+
+    // Tiny thumbnail for StartScreen preview strip
+    const thumbSize = 96;
+    const tScale = Math.min(1, thumbSize / Math.min(srcW, srcH));
+    const thumbCanvas = document.createElement('canvas');
+    thumbCanvas.width = Math.max(1, Math.round(srcW * tScale));
+    thumbCanvas.height = Math.max(1, Math.round(srcH * tScale));
+    const tctx = thumbCanvas.getContext('2d');
+    if (tctx) {
+      tctx.drawImage(
+        offscreen,
+        0,
+        0,
+        thumbCanvas.width,
+        thumbCanvas.height
+      );
+    }
+    const thumbUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+      name: file.name,
+      caption: POLAROID_CAPTIONS[captionIndex % POLAROID_CAPTIONS.length],
+      thumbUrl,
+      renderSource: offscreen,
+    };
+  } catch {
+    return null;
+  }
+}
 
 export default function App() {
   const [phase, setPhase] = useState<'start' | 'playing'>('start');
@@ -16,27 +93,29 @@ export default function App() {
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [photos, setPhotos] = useState<UploadedPhoto[]>([]);
+  const [isProcessingPhotos, setIsProcessingPhotos] = useState<boolean>(false);
   const [replayKey, setReplayKey] = useState<number>(0);
 
   const musicBoxRef = useRef<ChristmasMusicBox | null>(null);
   const photosRef = useRef<UploadedPhoto[]>([]);
   photosRef.current = photos;
 
+  const elapsedRef = useRef<number>(elapsed);
+  elapsedRef.current = elapsed;
+
+  const isPausedRef = useRef<boolean>(isPaused);
+  isPausedRef.current = isPaused;
+
   const isFinished = elapsed >= SHOW_DURATION;
 
-  // Initialize and clean up music box + object URLs
   useEffect(() => {
     musicBoxRef.current = new ChristmasMusicBox();
     return () => {
       musicBoxRef.current?.dispose();
       musicBoxRef.current = null;
-      for (const photo of photosRef.current) {
-        URL.revokeObjectURL(photo.url);
-      }
     };
   }, []);
 
-  // Track browser fullscreen state
   useEffect(() => {
     const onFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -60,10 +139,7 @@ export default function App() {
 
       setElapsed((prev) => {
         const next = prev + dt;
-        if (next >= SHOW_DURATION) {
-          return SHOW_DURATION;
-        }
-        return next;
+        return next >= SHOW_DURATION ? SHOW_DURATION : next;
       });
 
       rafId = requestAnimationFrame(step);
@@ -73,7 +149,45 @@ export default function App() {
     return () => cancelAnimationFrame(rafId);
   }, [phase, isPaused, elapsed >= SHOW_DURATION]);
 
-  const handleAddPhotos = useCallback((files: FileList | null) => {
+  const handleTogglePauseSilent = useCallback(() => {
+    if (elapsedRef.current >= SHOW_DURATION) return;
+    const next = !isPausedRef.current;
+    setIsPaused(next);
+    if (next) {
+      musicBoxRef.current?.pause();
+    } else {
+      musicBoxRef.current?.resume();
+    }
+  }, []);
+
+  // Keyboard Space to silently pause/resume during show
+  useEffect(() => {
+    if (phase !== 'playing') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        handleTogglePauseSilent();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [phase, handleTogglePauseSilent]);
+
+  // Silent tap/click anywhere on screen to pause/resume
+  const handleStageClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (phase !== 'playing') return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, input, a')) return;
+      handleTogglePauseSilent();
+    },
+    [phase, handleTogglePauseSilent]
+  );
+
+  // Batch photo upload (supports 20-50+ images, always appends)
+  const handleAddPhotos = useCallback(async (files: FileList | null) => {
     if (!files || files.length === 0) return;
 
     const imageFiles = Array.from(files).filter((file) =>
@@ -81,68 +195,41 @@ export default function App() {
     );
     if (imageFiles.length === 0) return;
 
-    const currentCount = photosRef.current.length;
+    setIsProcessingPhotos(true);
+    const baseIndex = photosRef.current.length;
+    const chunkSize = 6;
+    const collected: UploadedPhoto[] = [];
 
-    imageFiles.forEach((file, idx) => {
-      const url = URL.createObjectURL(file);
-      const img = new Image();
-      img.onload = () => {
-        const photoEntry: UploadedPhoto = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-          url,
-          name: file.name,
-          caption:
-            POLAROID_CAPTIONS[(currentCount + idx) % POLAROID_CAPTIONS.length],
-          imgElement: img,
-        };
-        setPhotos((prev) => [...prev, photoEntry]);
-      };
-      img.onerror = () => {
-        // Fallback via FileReader if object URL fails
-        URL.revokeObjectURL(url);
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (typeof reader.result !== 'string') return;
-          const fallbackImg = new Image();
-          const dataUrl = reader.result;
-          fallbackImg.onload = () => {
-            const photoEntry: UploadedPhoto = {
-              id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-              url: dataUrl,
-              name: file.name,
-              caption:
-                POLAROID_CAPTIONS[
-                  (currentCount + idx) % POLAROID_CAPTIONS.length
-                ],
-              imgElement: fallbackImg,
-            };
-            setPhotos((prev) => [...prev, photoEntry]);
-          };
-          fallbackImg.src = dataUrl;
-        };
-        reader.readAsDataURL(file);
-      };
-      img.src = url;
-    });
+    try {
+      for (let i = 0; i < imageFiles.length; i += chunkSize) {
+        const batch = imageFiles.slice(i, i + chunkSize);
+        const results = await Promise.all(
+          batch.map((file, idx) => processPhotoFile(file, baseIndex + i + idx))
+        );
+        for (const item of results) {
+          if (item) collected.push(item);
+        }
+      }
+      if (collected.length > 0) {
+        setPhotos((prev) => [...prev, ...collected]);
+      }
+    } finally {
+      setIsProcessingPhotos(false);
+    }
   }, []);
 
   const handleRemovePhoto = useCallback((id: string) => {
-    setPhotos((prev) => {
-      const target = prev.find((p) => p.id === id);
-      if (target && target.url.startsWith('blob:')) {
-        URL.revokeObjectURL(target.url);
-      }
-      return prev.filter((p) => p.id !== id);
-    });
+    setPhotos((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const handleClearPhotos = useCallback(() => {
+    setPhotos([]);
   }, []);
 
   const handleStart = useCallback(() => {
-    // Request fullscreen gently if supported
     const rootEl = document.documentElement;
     if (rootEl.requestFullscreen && !document.fullscreenElement) {
-      rootEl.requestFullscreen().catch(() => {
-        // Ignore fullscreen rejection in restricted embeds
-      });
+      rootEl.requestFullscreen().catch(() => {});
     }
 
     setElapsed(0);
@@ -153,21 +240,9 @@ export default function App() {
     musicBoxRef.current?.start();
   }, [isMuted]);
 
-  const handleTogglePause = useCallback(() => {
-    if (elapsed >= SHOW_DURATION) return;
-    setIsPaused((prev) => {
-      const next = !prev;
-      if (next) {
-        musicBoxRef.current?.pause();
-      } else {
-        musicBoxRef.current?.resume();
-      }
-      return next;
-    });
-  }, [elapsed]);
-
   const handleReplay = useCallback(() => {
     setElapsed(0);
+    elapsedRef.current = 0;
     setIsPaused(false);
     setReplayKey((k) => k + 1);
     setPhase('playing');
@@ -196,8 +271,11 @@ export default function App() {
     Boolean(document.documentElement?.requestFullscreen);
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden select-none">
-      {/* Winter Night Canvas */}
+    <div
+      onClick={handleStageClick}
+      className="relative h-dvh w-full overflow-hidden select-none"
+    >
+      {/* Clean Full-Screen Winter Canvas */}
       <ChristmasCanvas
         phase={phase}
         elapsed={elapsed}
@@ -206,7 +284,7 @@ export default function App() {
         replayKey={replayKey}
       />
 
-      {/* Top Header & Audio Corner Controls */}
+      {/* Minimal Top Header & Top-Corner Audio Toggle */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-center justify-between px-4 pt-10 sm:px-8 sm:pt-11">
         <div className="min-w-0">
           {phase === 'playing' && (
@@ -216,7 +294,10 @@ export default function App() {
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+        <div
+          className="pointer-events-auto flex items-center gap-2 shrink-0"
+          onClick={(e) => e.stopPropagation()}
+        >
           {supportsFullscreen && (
             <button
               type="button"
@@ -225,7 +306,7 @@ export default function App() {
                 isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'
               }
               title={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
-              className="inline-flex h-10 w-10 cursor-pointer items-center justify-center rounded-xl border border-white/15 bg-[#08172b]/75 text-slate-100 backdrop-blur-md transition-colors duration-150 hover:bg-[#10294a] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f]"
+              className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#08172b]/45 text-slate-100/80 backdrop-blur-sm transition-all duration-150 hover:bg-[#10294a]/80 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f]"
             >
               {isFullscreen ? (
                 <Minimize2 className="h-4 w-4 text-[#fde68a]" />
@@ -240,18 +321,12 @@ export default function App() {
             onClick={handleToggleMute}
             aria-label={isMuted ? 'Bật nhạc nền' : 'Tắt nhạc nền'}
             title={isMuted ? 'Bật nhạc nền' : 'Tắt nhạc nền'}
-            className="font-ui inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-white/15 bg-[#08172b]/75 px-3 text-xs font-medium text-slate-100 backdrop-blur-md transition-colors duration-150 hover:bg-[#10294a] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f]"
+            className="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-xl border border-white/10 bg-[#08172b]/45 text-slate-100/80 backdrop-blur-sm transition-all duration-150 hover:bg-[#10294a]/80 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f]"
           >
             {isMuted ? (
-              <>
-                <VolumeX className="h-4 w-4 text-rose-300" />
-                <span className="hidden sm:inline">Đã tắt nhạc</span>
-              </>
+              <VolumeX className="h-4 w-4 text-rose-300" />
             ) : (
-              <>
-                <Volume2 className="h-4 w-4 text-[#fde68a]" />
-                <span className="hidden sm:inline">Nhạc Giáng Sinh</span>
-              </>
+              <Volume2 className="h-4 w-4 text-[#fde68a]" />
             )}
           </button>
         </div>
@@ -261,38 +336,32 @@ export default function App() {
       {phase === 'start' && (
         <StartScreen
           photos={photos}
+          isProcessingPhotos={isProcessingPhotos}
           onAddPhotos={handleAddPhotos}
           onRemovePhoto={handleRemovePhoto}
+          onClearPhotos={handleClearPhotos}
           onStart={handleStart}
         />
       )}
 
-      {/* Paused Badge Indicator during Show (accessible visual feedback) */}
-      {phase === 'playing' && isPaused && !isFinished && (
-        <div className="pointer-events-none fixed inset-x-0 top-20 z-20 flex justify-center sm:top-24">
-          <p className="font-ui rounded-xl border border-[#f4d06f]/35 bg-[#071426]/80 px-4 py-1.5 text-xs font-medium tracking-wider text-[#fde68a] backdrop-blur-md">
-            Đang tạm dừng · Nhấn Tiếp tục để xem tiếp
-          </p>
-        </div>
-      )}
-
       {/* Finale Greeting Card (55s - 60s) */}
-      {phase === 'playing' && (
-        <FinaleOverlay elapsed={elapsed} onReplay={handleReplay} />
-      )}
+      {phase === 'playing' && <FinaleOverlay elapsed={elapsed} />}
 
-      {/* Always-Visible Bottom Control Bar during Show */}
-      {phase === 'playing' && (
-        <ControlBar
-          elapsed={elapsed}
-          duration={SHOW_DURATION}
-          isPaused={isPaused}
-          isFinished={isFinished}
-          photoCount={photos.length}
-          onTogglePause={handleTogglePause}
-          onReplay={handleReplay}
-          onAddPhotos={handleAddPhotos}
-        />
+      {/* Tiny, barely noticeable Replay button at the very end when 60s finishes */}
+      {phase === 'playing' && isFinished && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            handleReplay();
+          }}
+          aria-label="Xem lại từ đầu"
+          title="Xem lại từ đầu"
+          className="font-ui fixed bottom-4 right-4 z-30 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/10 bg-[#071426]/45 px-2.5 py-1.5 text-[11px] font-medium text-slate-200/70 backdrop-blur-sm transition-all duration-200 hover:border-[#f4d06f]/40 hover:bg-[#071426]/80 hover:text-[#fde68a] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#f4d06f]"
+        >
+          <RotateCcw className="h-3 w-3" />
+          <span>Xem lại</span>
+        </button>
       )}
     </div>
   );
